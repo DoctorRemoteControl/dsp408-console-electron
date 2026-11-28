@@ -1,0 +1,57 @@
+name: Verify
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Verify with the local simulators
+        run: npm test
+      - name: Build the portable Windows package
+        if: runner.os == 'Windows'
+        run: npm run package:windows
+      - name: Verify the portable Windows package contents
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = node -p "require('./package.json').version"
+          $archive = "release/dsp408-controller-windows-x64-$version.zip"
+          $entries = tar.exe -tf $archive
+          if ($LASTEXITCODE -ne 0) { throw "Could not read $archive" }
+          $entries = $entries -replace '^\./', ''
+          $required = @(
+            "DSP408-Controller.exe"
+            "LICENSE"
+            "LICENSES.chromium.html"
+            "resources/app.asar"
+            "resources/windows-x64/hidapi.dll"
+            "resources/windows-x64/LICENSE-HIDAPI-BSD.txt"
+            "resources/app.asar.unpacked/node_modules/node-hid/prebuilds/HID-win32-x64/node-napi-v4.node"
+            "resources/app.asar.unpacked/node_modules/@koromix/koffi-win32-x64/win32_x64/koffi.node"
+          )
+          foreach ($path in $required) {
+            if ($path -cnotin $entries) { throw "Missing $path in $archive" }
+          }

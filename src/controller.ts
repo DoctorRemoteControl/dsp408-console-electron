@@ -1,0 +1,1147 @@
+import { isIP } from 'node:net';
+import {
+  canWriteFirGenerator, CHANNEL_LABEL_SIZE, channelNameBlocks, channelNameWrite,
+  classicMeterBlocks, decodeMiniMeters, meterChannelIndexes, MINI_METER_BLOCKS, compressorBlocks, compressorChannels,
+  compressorRecordSize, compressorWrite, configurationBlockCount,
+  crossoverBlocks, crossoverRecordSize, crossoverWrite, decodeActivePresetName,
+  decodeChannelSettings, decodeChannelTiming, decodeCompressorRecord, decodeCrossoverPair, decodeFirGeneratorRecord,
+  decodeFirMode, decodeFirWindow, decodeGateRecord,
+  decodeLimiterRecord, decodeMatrixRow, decodeMeters, decodeName, decodePeqRecord, delayWrite, encodeCompressorRecord,
+  encodeCrossoverTarget, encodeFirGeneratorTarget, encodeFirMode, encodeGateRecord, encodeLimiterRecord, encodePeqTarget,
+  encodePresetName, FIR_EXPORT_TAPS, FIR_GENERATOR_RECORD_SIZE, FIR_WINDOW_TAPS, firGeneratorBlocks, firGeneratorWrite,
+  firModeLocation, firWindowRequest, gainWrite,
+  gateBlocks, GATE_RECORD_SIZE,
+  identifyFirmware, isAck, isFirWindowReply, isMeterOnlyFirmware, isMiniFirmware, isPresetNameAck, isReply, limiterBlocks,
+  limiterRecordSize, matrixBlocks, matrixGainWrite,
+  matrixRouteWrite, muteWrite,
+  parameterBlock, peqBandCount, peqBlocks, peqWrite, polarityWrite, presetRecallRequest, presetSlotCount,
+  presetStoreRequest, readActivePresetName, readActivePresetSlot, readBlockReply, readBlockRequest, readChannelNameRecord,
+  readCompressorRecord, readCrossoverRecord, readFirGeneratorRecord, readGateRecord, readLimiterRecord, readMatrixRecord,
+  readPeqRecord, readPresetAvailability,
+  readPresetDirectoryName, requestCommand, requiredBlocks, requiredUsbBlocks, sameCrossoverCompanion,
+  timingLocation, trimNamePadding, type MatrixChange, type TimingField,
+} from './protocol.js';
+import { ResponseTimeout, TcpTransport } from './transport.js';
+import { isUsbDevicePath, UsbTransport } from './usb-transport.js';
+import type {
+  ActivePreset, ChannelNameEditResult, ChannelState, CompressorEditResult, CompressorState, CompressorValues, ConnectionTarget,
+  CrossoverEditResult, CrossoverPass, CrossoverState,
+  DspTransport, Firmware, FirGeneratorEditResult, FirGeneratorState, FirGeneratorValues, FirMode, FirModeEditResult,
+  GateEditResult, GateState, GateValues,
+  LimiterEditResult, LimiterState, LimiterValues,
+  MatrixEditResult, MatrixRow, MiniInputFlags,
+  PeqBand, PeqEditResult, PeqValues,
+  PresetChangeResult, PresetDirectory, PresetSlot, Snapshot, TransportKind,
+} from './types.js';
+
+const CHANNELS = ['InA', 'InB', 'InC', 'InD', 'Out1', 'Out2', 'Out3', 'Out4', 'Out5', 'Out6', 'Out7', 'Out8'];
+const FIRST_OUTPUT = 4;
+const FIR_WINDOWS = [0, 157, 315, 472, 630, 708, 787, 866, 945, 1024, 1102, 1181];
+const FIR_EXPORT_FIRST_TAPS = new Map([[0, 0], [1, 2048], [11, 15360]]);
+const FIR_EXPORT_TIMEOUT = 10_000;
+const REQUEST_TIMEOUT = 1_200;
+const PRESET_ACK_TIMEOUT = 10_000;
+const FACTORY_PRESET_NAME = Buffer.from('Default Preset', 'ascii');
+const PRESET_STORE_ERROR = 'The preset save could not be verified. Reconnect and check the preset directory.';
+const PRESET_READBACK_ERROR =
+  'The DSP acknowledged the preset recall, but the new configuration could not be verified. Reconnect and check the active preset.';
+const STARTUP_READ_TIMEOUT = 500;
+const MAX_CONSECUTIVE_STARTUP_TIMEOUTS = 3;
+const MAX_CONFIGURATION_PASSES = 3;
+const METER_INTERVAL = 200;
+
+type Session = {
+  abort: AbortController;
+  kind: TransportKind;
+  transport: DspTransport | null;
+  firmware: Firmware | null;
+  blocks: Map<number, Uint8Array>;
+  channelNames: (Buffer | null)[];
+  timing: ReturnType<typeof decodeChannelTiming>[];
+  crossovers: (CrossoverState | null)[];
+  firModes: (FirMode | null | undefined)[];
+  activePreset: ActivePreset | null;
+  meters: ReturnType<typeof decodeMeters>;
+  miniInput?: MiniInputFlags;
+  awaitingFreshMeters: boolean;
+  presetChange: 'recall' | 'store' | null;
+  queue: Promise<void>;
+  timer: ReturnType<typeof setTimeout> | null;
+};
+
+type ReadySession = Session & { transport: DspTransport; firmware: Firmware };
+type LanSession = ReadySession & { transport: TcpTransport };
+
+type UsbOpener = (path: string, signal: AbortSignal) => Promise<DspTransport>;
+
+const USB_WRITE_SCOPE = 'USB supports only Out8 gain on FIR408 V0113P.';
+const CHANGE_MISMATCH = 'The readback differs. The display shows the value returned by the DSP.';
+
+function emptyChannel(name: string, index: number): ChannelState {
+  return {
+    index, name, label: null, gainDb: null, muted: null, delayMs: null, polarityInverted: null,
+    gainWritable: false, muteWritable: false, delayWritable: false, polarityWritable: false, crossover: null,
+    levelDb: null, clip: null, limiter: null,
+  };
+}
+
+function offline(phase: Snapshot['phase'], message: string | null = null,
+  transport: TransportKind | null = null): Snapshot {
+  return { phase, firmware: null, activePreset: null, transport, channels: CHANNELS.map(emptyChannel), message, awaitingFreshMeters: false };
+}
+
+function validateTarget(target: ConnectionTarget): ConnectionTarget {
+  if (target?.transport === 'usb') {
+    if (typeof target.devicePath !== 'string' || !isUsbDevicePath(target.devicePath)) {
+      throw new Error('The selected USB device is unavailable.');
+    }
+    return { transport: 'usb', devicePath: target.devicePath };
+  }
+  if (!target || typeof target.host !== 'string') throw new Error('Enter an IP address or hostname.');
+  const host = target.host.trim();
+  const validHostname = host.length <= 253 &&
+    host.split('.').every(label => /^[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?$/i.test(label));
+  if (!isIP(host) && !validHostname) throw new Error('The address is invalid.');
+  if (!Number.isInteger(target.port) || target.port < 1 || target.port > 65535) {
+    throw new Error('The port must be between 1 and 65535.');
+  }
+  return { transport: 'tcp', host, port: target.port };
+}
+
+function permitsWrite(session: ReadySession, index: number, parameter: 'gain' | 'mute'): boolean {
+  return session.kind === 'tcp' ||
+    (session.transport.usbOut8GainAuthorized === true && index === 11 && parameter === 'gain');
+}
+
+function message(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function describePreset(slot: number, occupied: boolean, name: Buffer): PresetSlot {
+  return { slot, name: occupied ? decodeName(name) : null, occupied, revision: name.toString('hex') };
+}
+
+function isPresetRevision(revision: unknown): revision is string {
+  return typeof revision === 'string' && /^[0-9a-f]{28}$/.test(revision);
+}
+
+export class DesktopController {
+  private live: Session | null = null;
+  private state = offline('disconnected');
+
+  constructor(private readonly openUsb: UsbOpener = UsbTransport.connect) {}
+
+  getSnapshot(): Snapshot {
+    return this.state;
+  }
+
+  async connect(rawTarget: ConnectionTarget): Promise<Snapshot> {
+    const target = validateTarget(rawTarget);
+    this.release();
+    const kind = target.transport ?? 'tcp';
+    this.state = offline('connecting', null, kind);
+    const session: Session = {
+      abort: new AbortController(), kind, transport: null, firmware: null,
+      blocks: new Map(), channelNames: [], timing: [], crossovers: [], firModes: [], activePreset: null,
+      meters: [], awaitingFreshMeters: false, presetChange: null,
+      queue: Promise.resolve(), timer: null,
+    };
+    this.live = session;
+
+    try {
+      const transport = target.transport === 'usb'
+        ? await this.openUsb(target.devicePath, session.abort.signal)
+        : await TcpTransport.connect(target, session.abort.signal);
+      if (this.live !== session) {
+        transport.close();
+        throw new Error('The connection was cancelled.');
+      }
+      session.transport = transport;
+      const firmware = await this.initialize(transport, session);
+      session.firmware = firmware;
+      const ready = session as ReadySession;
+      await this.readMeters(ready);
+      this.assertActive(ready);
+      this.updateSnapshot(ready, null);
+      this.scheduleMeters(ready);
+      return this.state;
+    } catch (error) {
+      if (this.live === session) this.fail(session, message(error));
+      throw error;
+    }
+  }
+
+  disconnect(): Snapshot {
+    this.release();
+    this.state = offline('disconnected');
+    return this.state;
+  }
+
+  async setGain(index: number, value: number): Promise<Snapshot> {
+    const session = this.readySession();
+    const command = gainWrite(session.firmware, index, value);
+    return this.apply(session, index, 'gain', command.payload, command.normalized);
+  }
+
+  async setMute(index: number, value: boolean): Promise<Snapshot> {
+    const session = this.readySession();
+    return this.apply(session, index, 'mute', muteWrite(session.firmware, index, value), value);
+  }
+
+  async setDelay(index: number, value: number): Promise<Snapshot> {
+    const session = this.lanSession();
+    const command = delayWrite(index, value);
+    return this.applyTiming(session, index, 'delayMs', command.payload, command.raw);
+  }
+
+  async setPolarity(index: number, value: boolean): Promise<Snapshot> {
+    const session = this.lanSession();
+    const command = polarityWrite(index, value);
+    return this.applyTiming(session, index, 'polarityInverted', command.payload, command.raw);
+  }
+
+  async setChannelName(index: number, name: string, expectedRevision: string): Promise<ChannelNameEditResult> {
+    const session = this.lanSession();
+    if (typeof expectedRevision !== 'string' || expectedRevision.length !== CHANNEL_LABEL_SIZE * 2 ||
+        !/^[0-9a-f]+$/.test(expectedRevision)) {
+      throw new Error('Read the channel name before changing it.');
+    }
+    const { payload, target } = channelNameWrite(index, name);
+    const blocks = channelNameBlocks(session.firmware, index);
+    return this.enqueue(session, async () => {
+      const readCurrent = async () => {
+        const data = await this.readConfigurationBlocks(session, blocks);
+        const record = readChannelNameRecord(session.firmware, index, data);
+        if (!record) throw new Error('Invalid DSP channel name readback.');
+        return record;
+      };
+      const before = await this.readStoredConfiguration(session, 'channel name', readCurrent);
+      if (before.toString('hex') !== expectedRevision) {
+        session.channelNames[index] = before;
+        this.updateSnapshot(session, 'The channel name changed. Review the current value before applying.');
+        return { status: 'stale', snapshot: this.state };
+      }
+      const actual = await this.writeAndReadBack(session, payload, readCurrent);
+      session.channelNames[index] = actual;
+      const verified = actual.equals(target);
+      this.updateSnapshot(session, verified ? null : CHANGE_MISMATCH);
+      return { status: verified ? 'verified' : 'mismatch', snapshot: this.state };
+    });
+  }
+
+  async setFirMode(index: number, mode: FirMode, expectedMode: FirMode): Promise<FirModeEditResult> {
+    const session = this.lanSession();
+    const location = firModeLocation(session.firmware, index);
+    if (!location) throw new Error('FIR/IIR mode is only available for FIR408 V0113P outputs.');
+    const target = encodeFirMode(mode);
+    const expected = encodeFirMode(expectedMode);
+    const payload = requestCommand(0x4c, [index, target]);
+
+    return this.enqueue(session, async () => {
+      const readCurrent = async () => {
+        const data = await this.readBlock(session.transport, session.firmware, location.block);
+        return data[location.offset];
+      };
+      const before = await this.readStoredConfiguration(session, 'FIR/IIR mode', readCurrent);
+      if (before !== expected) {
+        session.firModes[index] = decodeFirMode(before);
+        this.updateSnapshot(session, 'The FIR/IIR mode changed. Review the current value before applying.');
+        return { status: 'stale', snapshot: this.state };
+      }
+      const actual = await this.writeAndReadBack(session, payload, readCurrent);
+      session.firModes[index] = decodeFirMode(actual);
+      const verified = actual === target;
+      this.updateSnapshot(session, verified ? null : CHANGE_MISMATCH);
+      return { status: verified ? 'verified' : 'mismatch', snapshot: this.state };
+    });
+  }
+
+  async getFirGenerators(): Promise<(FirGeneratorState | null)[]> {
+    const session = this.firGeneratorSession(false);
+    const blocks = firGeneratorBlocks();
+    return this.enqueue(session, async () => {
+      const data = await this.readStoredConfiguration(session, 'FIR generator settings',
+        () => this.readConfigurationBlocks(session, blocks));
+      return CHANNELS.slice(FIRST_OUTPUT).map((_, output) => {
+        const index = output + FIRST_OUTPUT;
+        return decodeFirGeneratorRecord(index, readFirGeneratorRecord(index, data), session.kind === 'tcp');
+      });
+    });
+  }
+
+  async readFirCoefficients(index: number): Promise<number[]> {
+    const session = this.lanSession();
+    if (session.firmware !== 'FIR408 V0113P') throw new Error('FIR coefficient export is only available on FIR408 V0113P.');
+    const firstTap = FIR_EXPORT_FIRST_TAPS.get(index);
+    if (firstTap === undefined) throw new Error('FIR coefficient export is available for InA, InB, and Out8.');
+
+    return this.enqueue(session, async () => {
+      const deadline = performance.now() + FIR_EXPORT_TIMEOUT;
+      const coefficients: number[] = [];
+      while (coefficients.length < FIR_EXPORT_TAPS) {
+        const position = firstTap + coefficients.length;
+        const window = Math.floor(position / FIR_WINDOW_TAPS);
+        const firstSlot = position % FIR_WINDOW_TAPS;
+        const tapCount = Math.min(FIR_WINDOW_TAPS - firstSlot, FIR_EXPORT_TAPS - coefficients.length);
+        const reply = await this.readStoredConfiguration(session, 'FIR coefficients', async () => {
+          const remaining = Math.floor(deadline - performance.now());
+          if (remaining < 1) throw new Error('FIR coefficient read deadline expired.');
+          const response = await session.transport.request(firWindowRequest(window),
+            value => isFirWindowReply(value, window), Math.min(REQUEST_TIMEOUT, remaining));
+          if (performance.now() >= deadline) throw new Error('FIR coefficient read deadline expired.');
+          return response;
+        });
+        const samples = decodeFirWindow(reply, firstSlot, tapCount, index === 0);
+        if (samples === 'empty' && coefficients.length === 0) {
+          throw new Error('No readable FIR coefficients were reported for this channel.');
+        }
+        if (!samples || samples === 'empty') throw new Error('The FIR coefficient readback is incomplete or invalid.');
+        coefficients.push(...samples);
+      }
+      return coefficients;
+    });
+  }
+
+  async setFirGenerator(index: number, values: FirGeneratorValues, expectedRevision: string): Promise<FirGeneratorEditResult> {
+    const session = this.firGeneratorSession(true);
+    if (!canWriteFirGenerator(index)) throw new Error('The FIR generator can be configured for Out1, Out2, and Out8.');
+    if (typeof expectedRevision !== 'string' || expectedRevision.length !== FIR_GENERATOR_RECORD_SIZE * 2 ||
+        !/^[0-9a-f]+$/.test(expectedRevision)) {
+      throw new Error('Read the FIR generator before changing it.');
+    }
+    const target = encodeFirGeneratorTarget(values);
+    const requested = { ...values };
+    const blocks = firGeneratorBlocks(index);
+    return this.enqueue(session, async () => {
+      const readCurrent = async () => {
+        const data = await this.readConfigurationBlocks(session, blocks);
+        const record = readFirGeneratorRecord(index, data);
+        if (!record) throw new Error('Invalid DSP FIR generator readback.');
+        return record;
+      };
+      const before = await this.readStoredConfiguration(session, 'FIR generator settings', readCurrent);
+      const observed = decodeFirGeneratorRecord(index, before, true);
+      if (before.toString('hex') !== expectedRevision) return { status: 'stale', generator: observed };
+      if (!observed?.writable) throw new Error('The stored FIR generator settings are unavailable or read-only.');
+
+      const { payload, expected } = firGeneratorWrite(index, before, target, observed, requested);
+      const actual = await this.writeAndReadBack(session, payload, readCurrent);
+      return {
+        status: actual.equals(expected) ? 'verified' : 'mismatch',
+        generator: decodeFirGeneratorRecord(index, actual, true),
+      };
+    });
+  }
+
+  async setCrossover(
+    index: number, pass: CrossoverPass, frequencyHz: number, mode: string, revision: string,
+  ): Promise<CrossoverEditResult> {
+    const session = this.lanSession();
+    if (pass !== 'hp' && pass !== 'lp') throw new RangeError('Invalid crossover pass.');
+    if (typeof revision !== 'string' || revision.length !== crossoverRecordSize(session.firmware) * 2 ||
+        !/^[0-9a-f]+$/.test(revision)) {
+      throw new Error('The crossover must be read before changing it.');
+    }
+    const baseline = Buffer.from(revision, 'hex');
+    const blocks = crossoverBlocks(session.firmware, index);
+    const target = encodeCrossoverTarget(frequencyHz, mode);
+    return this.enqueue(session, async (): Promise<CrossoverEditResult> => {
+      const readCurrent = () => this.readCrossoverPair(session, index, blocks);
+      let before: Buffer;
+      try {
+        before = await readCurrent();
+        this.assertActive(session);
+      } catch (error) {
+        const text = 'The crossover could not be read. Reconnect and check the stored values.';
+        this.fail(session, text);
+        throw new Error(text, { cause: error });
+      }
+
+      const observed = decodeCrossoverPair(before);
+      if (!before.equals(baseline)) {
+        session.crossovers[index] = observed;
+        this.updateSnapshot(session, 'The crossover changed. Review the current values before applying.');
+        return { status: 'stale', companionUnchanged: sameCrossoverCompanion(baseline, before, pass), snapshot: this.state };
+      }
+      if (!observed) throw new Error('No reliable starting value is available for this channel.');
+
+      const change = crossoverWrite(index, pass, before, target);
+      const actual = await this.writeAndReadBack(session, change.payload, readCurrent);
+      session.crossovers[index] = decodeCrossoverPair(actual);
+      const verified = actual.equals(change.expected);
+      this.updateSnapshot(session, verified ? null : CHANGE_MISMATCH);
+      return {
+        status: verified ? 'verified' : 'mismatch',
+        companionUnchanged: sameCrossoverCompanion(change.expected, actual, pass),
+        snapshot: this.state,
+      };
+    });
+  }
+
+  async getPresets(): Promise<PresetDirectory> {
+    const session = this.lanSession(false);
+    return this.enqueue(session, () => this.readStoredConfiguration(session, 'preset directory', async () => {
+      const occupancy = await this.readPresetOccupancy(session);
+      const slots = [describePreset(0, true, FACTORY_PRESET_NAME)];
+      for (const [index, flag] of occupancy.entries()) {
+        const name = await this.readPresetName(session, index);
+        slots.push(describePreset(index + 1, flag === 0xff, name));
+      }
+      const activeSlot = await this.readPresetSelector(session);
+      const block = await this.readBlock(session.transport, session.firmware, 0);
+      const activeName = decodeActivePresetName(new Map([[0, block]]));
+      return { active: { slot: activeSlot, name: activeName }, slots };
+    }));
+  }
+
+  async recallPreset(slot: number, expectedRevision: string): Promise<PresetChangeResult> {
+    const session = this.lanSession();
+    const payload = presetRecallRequest(session.firmware, slot);
+    if (!isPresetRevision(expectedRevision)) throw new Error('Read the preset slot before recalling it.');
+
+    return this.runPresetChange(session, 'recall', async () => {
+      const current = slot === 0
+        ? describePreset(0, true, FACTORY_PRESET_NAME)
+        : await this.readStoredConfiguration(session, 'preset directory', () => this.readUserPresetSlot(session, slot));
+      if (!current.occupied || current.revision !== expectedRevision) {
+        return { status: 'stale', slot: current, snapshot: this.state };
+      }
+
+      const expectedName = Buffer.from(current.revision, 'hex');
+      const blocks = await this.writeAndReadBack(session, payload,
+        () => this.readRecalledConfiguration(session, slot, expectedName), PRESET_ACK_TIMEOUT, PRESET_READBACK_ERROR);
+
+      this.assertActive(session);
+      this.installLanConfiguration(session, session.firmware, blocks, slot);
+      this.publishPresetChange(session);
+      return { status: 'verified', slot: current, snapshot: this.state };
+    });
+  }
+
+  async storePreset(slot: number, name: string, expectedRevision: string, overwrite: boolean): Promise<PresetChangeResult> {
+    const session = this.lanSession();
+    const storeRequest = presetStoreRequest(session.firmware, slot);
+    const paddedName = encodePresetName(name);
+    if (!isPresetRevision(expectedRevision)) throw new Error('Read the preset slot before saving it.');
+    if (typeof overwrite !== 'boolean') throw new Error('Explicit preset overwrite approval is required.');
+
+    return this.runPresetChange(session, 'store', async () => {
+      const before = await this.readStoredConfiguration(session, 'preset directory', () => this.readUserPresetSlot(session, slot));
+      if (before.occupied !== overwrite || before.revision !== expectedRevision) {
+        return { status: 'stale', slot: before, snapshot: this.state };
+      }
+
+      try {
+        const { saved, active } = await this.writeAndVerifyPresetStore(session, storeRequest, paddedName, before);
+        this.assertActive(session);
+        session.activePreset = active;
+        this.publishPresetChange(session);
+        return { status: 'verified', slot: saved, snapshot: this.state };
+      } catch (error) {
+        this.fail(session, PRESET_STORE_ERROR);
+        throw new Error(PRESET_STORE_ERROR, { cause: error });
+      }
+    });
+  }
+
+  async getLimiters(): Promise<(LimiterState | null)[]> {
+    const session = this.readySession(false);
+    const blocks = limiterBlocks(session.firmware);
+    return this.enqueue(session, async () => {
+      const data = await this.readStoredConfiguration(session, 'output limiters', () => this.readDynamicsBlocks(session, blocks));
+      return CHANNELS.slice(FIRST_OUTPUT).map((_, output) => {
+        const index = output + FIRST_OUTPUT;
+        const record = readLimiterRecord(session.firmware, index, data);
+        return decodeLimiterRecord(session.firmware, index, record, session.kind === 'tcp');
+      });
+    });
+  }
+
+  async setLimiter(index: number, values: LimiterValues, expectedRevision: string): Promise<LimiterEditResult> {
+    const session = this.lanSession();
+    const blocks = limiterBlocks(session.firmware, index);
+    if (typeof expectedRevision !== 'string' || expectedRevision.length !== limiterRecordSize(session.firmware) * 2 ||
+        !/^[0-9a-f]+$/.test(expectedRevision)) {
+      throw new Error('Read the limiter before changing it.');
+    }
+    const target = encodeLimiterRecord(session.firmware, values);
+    const payload = requestCommand(0x3f, [index, ...target]);
+    return this.enqueue(session, async () => {
+      const readCurrent = async () => {
+        const data = await this.readDynamicsBlocks(session, blocks);
+        const record = readLimiterRecord(session.firmware, index, data);
+        if (!record) throw new Error('Invalid DSP output limiter readback.');
+        return record;
+      };
+      const before = await this.readStoredConfiguration(session, 'output limiters', readCurrent);
+      const observed = decodeLimiterRecord(session.firmware, index, before, true);
+      if (before.toString('hex') !== expectedRevision) return { status: 'stale', limiter: observed };
+      if (!observed?.writable) throw new Error('The stored output limiter is unavailable or read-only.');
+
+      const actual = await this.writeAndReadBack(session, payload, readCurrent);
+      return {
+        status: actual.equals(target) ? 'verified' : 'mismatch',
+        limiter: decodeLimiterRecord(session.firmware, index, actual, true),
+      };
+    });
+  }
+
+  async getGates(): Promise<(GateState | null)[]> {
+    const session = this.readySession(false);
+    const blocks = gateBlocks(session.firmware);
+    return this.enqueue(session, async () => {
+      const data = await this.readStoredConfiguration(session, 'input gates', () => this.readConfigurationBlocks(session, blocks));
+      return Array.from({ length: FIRST_OUTPUT }, (_, index) =>
+        decodeGateRecord(index, readGateRecord(session.firmware, index, data), session.kind === 'tcp'));
+    });
+  }
+
+  async setGate(index: number, values: GateValues, expectedRevision: string): Promise<GateEditResult> {
+    const session = this.lanSession();
+    const blocks = gateBlocks(session.firmware, index);
+    if (typeof expectedRevision !== 'string' || expectedRevision.length !== GATE_RECORD_SIZE * 2 ||
+        !/^[0-9a-f]+$/.test(expectedRevision)) {
+      throw new Error('Read the gate before changing it.');
+    }
+    const target = encodeGateRecord(values);
+    const payload = requestCommand(0x3e, [index, ...target]);
+    return this.enqueue(session, async () => {
+      const readCurrent = async () => {
+        const data = await this.readConfigurationBlocks(session, blocks);
+        const record = readGateRecord(session.firmware, index, data);
+        if (!record) throw new Error('Invalid DSP input gate readback.');
+        return record;
+      };
+      const before = await this.readStoredConfiguration(session, 'input gates', readCurrent);
+      const observed = decodeGateRecord(index, before, true);
+      if (before.toString('hex') !== expectedRevision) return { status: 'stale', gate: observed };
+      if (!observed) throw new Error('The stored input gate is unavailable.');
+
+      const actual = await this.writeAndReadBack(session, payload, readCurrent);
+      return {
+        status: actual.equals(target) ? 'verified' : 'mismatch',
+        gate: decodeGateRecord(index, actual, true),
+      };
+    });
+  }
+
+  async getCompressors(): Promise<(CompressorState | null)[]> {
+    const session = this.readySession(false);
+    const channels = compressorChannels(session.firmware);
+    const blocks = compressorBlocks(session.firmware, channels);
+    return this.enqueue(session, async () => {
+      const data = await this.readStoredConfiguration(session, 'compressors', () => this.readDynamicsBlocks(session, blocks));
+      return channels.map(index => decodeCompressorRecord(session.firmware, index,
+        readCompressorRecord(session.firmware, index, data), session.kind === 'tcp'));
+    });
+  }
+
+  async setCompressor(index: number, values: CompressorValues, expectedRevision: string): Promise<CompressorEditResult> {
+    const session = this.lanSession();
+    const blocks = compressorBlocks(session.firmware, [index]);
+    if (typeof expectedRevision !== 'string' || expectedRevision.length !== compressorRecordSize(session.firmware) * 2 ||
+        !/^[0-9a-f]+$/.test(expectedRevision)) {
+      throw new Error('Read the compressor before changing it.');
+    }
+    const target = encodeCompressorRecord(session.firmware, values);
+    const frequencyHz = values.frequencyHz;
+    return this.enqueue(session, async () => {
+      const readCurrent = async () => {
+        const data = await this.readDynamicsBlocks(session, blocks);
+        const record = readCompressorRecord(session.firmware, index, data);
+        if (!record) throw new Error('Invalid DSP compressor readback.');
+        return record;
+      };
+      const before = await this.readStoredConfiguration(session, 'compressors', readCurrent);
+      const observed = decodeCompressorRecord(session.firmware, index, before, true);
+      if (before.toString('hex') !== expectedRevision) return { status: 'stale', compressor: observed };
+      if (!observed?.writable) throw new Error('The stored compressor is unavailable or read-only.');
+
+      const { payload, expected } = compressorWrite(index, before, target, frequencyHz === observed.frequencyHz);
+      const actual = await this.writeAndReadBack(session, payload, readCurrent);
+      return {
+        status: actual.equals(expected) ? 'verified' : 'mismatch',
+        compressor: decodeCompressorRecord(session.firmware, index, actual, true),
+      };
+    });
+  }
+
+  async getMatrix(): Promise<(MatrixRow | null)[]> {
+    const session = this.readySession(false);
+    const blocks = matrixBlocks(session.firmware);
+    return this.enqueue(session, async () => {
+      const data = await this.readStoredConfiguration(session, 'routing matrix', () => this.readConfigurationBlocks(session, blocks));
+      return CHANNELS.slice(FIRST_OUTPUT).map((_, output) => {
+        const index = output + FIRST_OUTPUT;
+        return decodeMatrixRow(index, readMatrixRecord(session.firmware, index, data));
+      });
+    });
+  }
+
+  async setRoute(index: number, mask: number, expectedRevision: string): Promise<MatrixEditResult> {
+    const session = this.lanSession();
+    return this.applyMatrix(session, index, expectedRevision, matrixRouteWrite(index, mask));
+  }
+
+  async setMatrixGain(index: number, input: number, db: number, expectedRevision: string): Promise<MatrixEditResult> {
+    const session = this.lanSession();
+    return this.applyMatrix(session, index, expectedRevision, matrixGainWrite(session.firmware, index, input, db));
+  }
+
+  async getPeq(index: number): Promise<(PeqBand | null)[]> {
+    const session = this.readySession(false);
+    const blocks = peqBlocks(session.firmware, index);
+    return this.enqueue(session, async () => {
+      const data = await this.readStoredConfiguration(session, 'PEQ', () => this.readConfigurationBlocks(session, blocks));
+      return Array.from({ length: peqBandCount(index) }, (_, band) =>
+        decodePeqRecord(band, readPeqRecord(session.firmware, index, band, data)));
+    });
+  }
+
+  async setPeq(index: number, band: number, values: PeqValues, expectedRevision: string): Promise<PeqEditResult> {
+    const session = this.lanSession();
+    if (!Number.isInteger(band)) throw new RangeError('Invalid PEQ band.');
+    const blocks = peqBlocks(session.firmware, index, band);
+    if (typeof expectedRevision !== 'string' || !/^[0-9a-f]{12}0[01]$/.test(expectedRevision)) {
+      throw new Error('Read the PEQ band before changing it.');
+    }
+    const target = encodePeqTarget(values);
+    const requested = { ...values };
+    return this.enqueue(session, async () => {
+      const readCurrent = async () => {
+        const data = await this.readConfigurationBlocks(session, blocks);
+        const record = readPeqRecord(session.firmware, index, band, data);
+        if (!record) throw new Error('Invalid DSP PEQ readback.');
+        return record;
+      };
+      const before = await this.readStoredConfiguration(session, 'PEQ', readCurrent);
+      const observed = decodePeqRecord(band, before);
+      if (before.toString('hex') !== expectedRevision) return { status: 'stale', band: observed };
+      if (!observed) throw new Error('No reliable starting value is available for this PEQ band.');
+
+      const change = peqWrite(index, observed, before, requested, target);
+      const actual = await this.writeAndReadBack(session, change.payload, readCurrent);
+      return { status: actual.equals(change.expected) ? 'verified' : 'mismatch', band: decodePeqRecord(band, actual) };
+    });
+  }
+
+  private async readPresetOccupancy(session: ReadySession): Promise<Buffer> {
+    const reply = await session.transport.request(requestCommand(0x22), data => isReply(data, 0x22), REQUEST_TIMEOUT);
+    return readPresetAvailability(reply, session.firmware);
+  }
+
+  private async readPresetName(session: ReadySession, index: number): Promise<Buffer> {
+    const reply = await session.transport.request(requestCommand(0x29, [index]),
+      data => isReply(data, 0x29) && (data.length === 4 || data[4] === index), REQUEST_TIMEOUT);
+    return readPresetDirectoryName(reply, index);
+  }
+
+  private async readPresetSelector(session: ReadySession): Promise<number> {
+    const reply = await session.transport.request(requestCommand(0x14), data => isReply(data, 0x14), REQUEST_TIMEOUT);
+    return readActivePresetSlot(reply, session.firmware);
+  }
+
+  private async readUserPresetSlot(session: ReadySession, slot: number): Promise<PresetSlot> {
+    const occupancy = await this.readPresetOccupancy(session);
+    const name = await this.readPresetName(session, slot - 1);
+    return describePreset(slot, occupancy[slot - 1] === 0xff, name);
+  }
+
+  private async writeAndVerifyPresetStore(
+    session: LanSession, storeRequest: Buffer, paddedName: Buffer, before: PresetSlot,
+  ): Promise<{ saved: PresetSlot; active: ActivePreset }> {
+    const { transport, firmware } = session;
+    const nameAck = await transport.request(requestCommand(0x26, [...paddedName]), reply => isReply(reply, 0x01), REQUEST_TIMEOUT);
+    if (!isPresetNameAck(nameAck, firmware, paddedName)) throw new Error('Invalid DSP preset name acknowledgment.');
+
+    // The correlated directory read also separates the two writes' untagged ACKs.
+    const afterName = await this.readUserPresetSlot(session, before.slot);
+    if (afterName.occupied !== before.occupied || afterName.revision !== before.revision) {
+      throw new Error('The preset slot changed during the save.');
+    }
+
+    await transport.request(storeRequest, isAck, PRESET_ACK_TIMEOUT);
+    await transport.discardBufferedReplies();
+    await transport.request(requestCommand(0x12), isAck, REQUEST_TIMEOUT);
+    const saved = await this.readUserPresetSlot(session, before.slot);
+    const expected = trimNamePadding(paddedName);
+    if (!saved.occupied || !trimNamePadding(Buffer.from(saved.revision, 'hex')).equals(expected)) {
+      throw new Error('The saved preset directory entry differs from the requested name or is empty.');
+    }
+
+    const blocks = await this.readConfigurationBlocks(session, [0]);
+    const rawName = readActivePresetName(blocks);
+    const activeSlot = await this.readPresetSelector(session);
+    if (!rawName || (firmware === 'FIR408 V0113P' &&
+        (activeSlot !== before.slot || !trimNamePadding(rawName).equals(expected)))) {
+      throw new Error('The active preset differs from the saved preset.');
+    }
+    return { saved, active: { slot: activeSlot, name: decodeName(rawName) } };
+  }
+
+  private async runPresetChange(
+    session: ReadySession, kind: 'recall' | 'store', operation: () => Promise<PresetChangeResult>,
+  ): Promise<PresetChangeResult> {
+    session.presetChange = kind;
+    try {
+      return await this.enqueue(session, operation);
+    } finally {
+      session.presetChange = null;
+    }
+  }
+
+  private publishPresetChange(session: ReadySession): void {
+    session.meters = [];
+    session.awaitingFreshMeters = true;
+    this.updateSnapshot(session, null);
+  }
+
+  private async readRecalledConfiguration(
+    session: ReadySession, slot: number, expectedName: Buffer,
+  ): Promise<Map<number, Uint8Array>> {
+    const activeSlot = await this.readPresetSelector(session);
+    if (activeSlot !== slot) throw new Error('The active preset slot differs from the requested slot.');
+    const indices = Array.from({ length: configurationBlockCount(session.firmware) }, (_, index) => index);
+    const blocks = await this.readConfigurationBlocks(session, indices);
+    const rawName = readActivePresetName(blocks);
+    if (!rawName || !trimNamePadding(rawName).equals(trimNamePadding(expectedName))) {
+      throw new Error('The active preset name differs from the selected slot name.');
+    }
+    const valid = CHANNELS.every((_, index) => {
+      const { gainDb, muted } = decodeChannelSettings(session.firmware, index, blocks);
+      const { delayMs, polarityInverted } = decodeChannelTiming(session.firmware, index, blocks);
+      return gainDb !== null && muted !== null && delayMs !== null && polarityInverted !== null;
+    });
+    if (!valid) throw new Error('The recalled preset contains invalid channel settings.');
+    // Another controller can change the preset while the full dump is being read.
+    const finalName = readActivePresetName(await this.readConfigurationBlocks(session, [0]));
+    if (!finalName || !trimNamePadding(finalName).equals(trimNamePadding(expectedName))) {
+      throw new Error('The active preset name differs from the selected slot name.');
+    }
+    if (await this.readPresetSelector(session) !== slot) {
+      throw new Error('The active preset slot differs from the requested slot.');
+    }
+    return blocks;
+  }
+
+  private async initialize(transport: DspTransport, session: Session): Promise<Firmware> {
+    const tcp = transport instanceof TcpTransport ? transport : null;
+    const readIdentity = (command: number, check?: (reply: Buffer) => boolean) => {
+      const payload = requestCommand(command);
+      const accepts = (reply: Buffer) => isReply(reply, command) && (check?.(reply) ?? true);
+      return tcp ? tcp.startupRead(payload, accepts, REQUEST_TIMEOUT) : transport.request(payload, accepts, REQUEST_TIMEOUT);
+    };
+    await transport.waitForReady(500);
+    await readIdentity(0x10, reply => reply[2] === 2);
+    const firmware = identifyFirmware([await readIdentity(0x13)]);
+    if (isMiniFirmware(firmware)) {
+      if (session.kind !== 'usb') throw new Error('Mini DSP meters require a USB connection.');
+      for (const block of MINI_METER_BLOCKS) {
+        session.blocks.set(block, await this.readBlock(transport, firmware, block));
+      }
+      return firmware;
+    }
+    if (isMeterOnlyFirmware(firmware)) {
+      for (const block of classicMeterBlocks(firmware)) {
+        session.blocks.set(block, await this.readBlock(transport, firmware, block, Boolean(tcp)));
+      }
+      return firmware;
+    }
+    if (!tcp) {
+      // OpenWrt and Raider use the short HID handshake before reading blocks.
+      await transport.optionalStartupRead(requestCommand(0x2c),
+        reply => isReply(reply, 0x2c) && reply[2] === (firmware === 'FIR408 V0113P' ? 8 : 7), STARTUP_READ_TIMEOUT);
+      for (const block of requiredUsbBlocks(firmware)) {
+        session.blocks.set(block, await this.readBlock(transport, firmware, block));
+      }
+      this.loadChannelDetails(session, firmware, session.blocks);
+      return firmware;
+    }
+
+    const presetSlot = await this.readLanMetadata(tcp, firmware);
+    const blocks = await this.readLanConfiguration(tcp, firmware);
+    await tcp.request(requestCommand(0x12), isAck, REQUEST_TIMEOUT);
+    this.installLanConfiguration(session, firmware, blocks, presetSlot);
+    return firmware;
+  }
+
+  private installLanConfiguration(
+    session: Session, firmware: Firmware, blocks: ReadonlyMap<number, Uint8Array>, presetSlot: number | null,
+  ): void {
+    const cachedBlocks = firmware === 'DSP408 V0104' ? requiredUsbBlocks(firmware) : requiredBlocks(firmware);
+    session.blocks = new Map(cachedBlocks.map(block => [block, blocks.get(block)!]));
+    session.channelNames = CHANNELS.map((_, index) => readChannelNameRecord(firmware, index, blocks));
+    this.loadChannelDetails(session, firmware, blocks);
+    const presetName = decodeActivePresetName(blocks);
+    session.activePreset = presetSlot !== null || presetName !== null ? { slot: presetSlot, name: presetName } : null;
+  }
+
+  private loadChannelDetails(session: Session, firmware: Firmware, blocks: ReadonlyMap<number, Uint8Array>): void {
+    session.timing = CHANNELS.map((_, index) => decodeChannelTiming(firmware, index, blocks));
+    session.crossovers = CHANNELS.map((_, index) => {
+      const pair = decodeCrossoverPair(readCrossoverRecord(firmware, index, blocks));
+      if (!pair || session.kind === 'tcp') return pair;
+      return { ...pair, hp: { ...pair.hp, writable: false }, lp: { ...pair.lp, writable: false } };
+    });
+    session.firModes = CHANNELS.map((_, index) => {
+      const location = firModeLocation(firmware, index);
+      return location ? decodeFirMode(blocks.get(location.block)?.[location.offset]) : undefined;
+    });
+  }
+
+  private async readLanMetadata(transport: TcpTransport, firmware: Firmware): Promise<number | null> {
+    const fir = firmware === 'FIR408 V0113P';
+    const presetCount = presetSlotCount(firmware);
+    const reads: { payload: Buffer; matches(reply: Buffer): boolean }[] = [
+      { payload: requestCommand(0x2c), matches: reply => reply[2] === (fir ? 8 : 7) },
+      { payload: requestCommand(0x22), matches: reply => reply[2] === (fir ? 20 : 21) },
+      { payload: requestCommand(0x14), matches: reply => reply[2] === 2 && reply[4] <= presetCount },
+    ];
+    for (let preset = 0; preset < presetCount; preset++) {
+      reads.push({
+        payload: requestCommand(0x29, [preset]),
+        matches: reply => reply[2] === 16 && reply[4] === preset,
+      });
+    }
+    if (fir) {
+      for (const window of FIR_WINDOWS) {
+        reads.push({
+          payload: firWindowRequest(window),
+          matches: reply => isFirWindowReply(reply, window),
+        });
+      }
+    }
+    let presetSlot: number | null = null;
+    let consecutiveTimeouts = 0;
+    for (const { payload, matches } of reads) {
+      try {
+        const reply = await transport.startupRead(
+          payload, data => isReply(data, payload[3]) && matches(data), STARTUP_READ_TIMEOUT,
+        );
+        if (payload[3] === 0x14) presetSlot = reply[4];
+        consecutiveTimeouts = 0;
+      } catch (error) {
+        if (!(error instanceof ResponseTimeout)) throw error;
+        consecutiveTimeouts++;
+        if (consecutiveTimeouts === MAX_CONSECUTIVE_STARTUP_TIMEOUTS) break;
+      }
+    }
+    return presetSlot;
+  }
+
+  private async readLanConfiguration(
+    transport: TcpTransport, firmware: Firmware,
+  ): Promise<Map<number, Uint8Array>> {
+    const count = configurationBlockCount(firmware);
+    for (let pass = 0; pass < MAX_CONFIGURATION_PASSES; pass++) {
+      const blocks = new Map<number, Uint8Array>();
+      let incomplete = false;
+      let consecutiveTimeouts = 0;
+      for (let block = 0; block < count; block++) {
+        try {
+          blocks.set(block, await this.readBlock(transport, firmware, block, true));
+          consecutiveTimeouts = 0;
+        } catch (error) {
+          if (!(error instanceof ResponseTimeout)) throw error;
+          incomplete = true;
+          consecutiveTimeouts++;
+          if (consecutiveTimeouts === MAX_CONSECUTIVE_STARTUP_TIMEOUTS) {
+            throw new Error('Three consecutive DSP configuration blocks did not respond.');
+          }
+        }
+      }
+      if (!incomplete) return blocks;
+    }
+    throw new Error('DSP configuration is incomplete after three attempts.');
+  }
+
+  private async readBlock(transport: DspTransport, firmware: Firmware, block: number, startup = false): Promise<Buffer> {
+    const payload = readBlockRequest(block);
+    const accepts = (reply: Buffer) => {
+      if (!isReply(reply, 0x24)) return false;
+      // A LAN block reply without any selector is malformed, even if its frame is intact.
+      if (reply.length === 4 && transport instanceof TcpTransport) readBlockReply(reply, firmware, block);
+      return reply[4] === block;
+    };
+    const reply = startup && transport instanceof TcpTransport
+      ? await transport.startupRead(payload, accepts, REQUEST_TIMEOUT)
+      : await transport.request(payload, accepts, REQUEST_TIMEOUT);
+    return readBlockReply(reply, firmware, block);
+  }
+
+  private async apply(session: ReadySession, index: number, parameter: 'gain' | 'mute',
+    payload: Buffer, expected: number | boolean): Promise<Snapshot> {
+    if (!permitsWrite(session, index, parameter)) {
+      throw new Error(session.transport.usbOut8GainAuthorized ? USB_WRITE_SCOPE : 'DSP settings are read-only over USB.');
+    }
+    const block = parameterBlock(session.firmware, index, parameter);
+    return this.enqueue(session, async () => {
+      const channel = this.state.channels[index];
+      if ((parameter === 'gain' ? channel.gainDb : channel.muted) === null) {
+        throw new Error('No reliable starting value is available for this channel.');
+      }
+      const readback = await this.writeAndReadBack(session, payload,
+        () => this.readBlock(session.transport, session.firmware, block));
+      session.blocks.set(block, readback);
+      const values = decodeChannelSettings(session.firmware, index, session.blocks);
+      const observed = parameter === 'gain' ? values.gainDb : values.muted;
+      if (observed !== expected) {
+        this.updateSnapshot(session, CHANGE_MISMATCH);
+        throw new Error(CHANGE_MISMATCH);
+      }
+      this.updateSnapshot(session, null);
+      return this.state;
+    });
+  }
+
+  private async applyMatrix(
+    session: ReadySession, index: number, revision: string, change: MatrixChange,
+  ): Promise<MatrixEditResult> {
+    if (typeof revision !== 'string' || !/^0[0-9a-f]{17}$/.test(revision)) {
+      throw new Error('Read the routing row before changing it.');
+    }
+    const blocks = matrixBlocks(session.firmware, index);
+    return this.enqueue(session, async () => {
+      const readCurrent = async () => {
+        const data = await this.readConfigurationBlocks(session, blocks);
+        const row = readMatrixRecord(session.firmware, index, data);
+        if (!row) throw new Error('Invalid DSP routing matrix readback.');
+        return row;
+      };
+      const before = await this.readStoredConfiguration(session, 'routing matrix', readCurrent);
+      const observed = decodeMatrixRow(index, before);
+      if (before.toString('hex') !== revision) return { status: 'stale', row: observed };
+      if (!observed) throw new Error('No reliable starting value is available for this routing row.');
+
+      const expected = Buffer.from(before);
+      change.value.copy(expected, change.offset);
+      const actual = await this.writeAndReadBack(session, change.payload, readCurrent);
+      return { status: actual.equals(expected) ? 'verified' : 'mismatch', row: decodeMatrixRow(index, actual) };
+    });
+  }
+
+  private async applyTiming(
+    session: ReadySession, index: number, field: TimingField, payload: Buffer, expected: number,
+  ): Promise<Snapshot> {
+    const { block, offset } = timingLocation(session.firmware, index, field);
+    return this.enqueue(session, async () => {
+      if (session.timing[index]?.[field] == null) {
+        throw new Error('No reliable starting value is available for this channel.');
+      }
+      const readback = await this.writeAndReadBack(session, payload,
+        () => this.readBlock(session.transport, session.firmware, block));
+      const timing = decodeChannelTiming(session.firmware, index, new Map([[block, readback]]));
+      session.timing[index] = { ...session.timing[index], [field]: timing[field] };
+      if (readback.readUInt16LE(offset) !== expected) {
+        this.updateSnapshot(session, CHANGE_MISMATCH);
+        throw new Error(CHANGE_MISMATCH);
+      }
+      this.updateSnapshot(session, null);
+      return this.state;
+    });
+  }
+
+  private async readCrossoverPair(session: ReadySession, index: number, blocks: readonly number[]): Promise<Buffer> {
+    const data = await this.readConfigurationBlocks(session, blocks);
+    const record = readCrossoverRecord(session.firmware, index, data);
+    if (!record) throw new Error('Invalid DSP crossover readback.');
+    return record;
+  }
+
+  private async readConfigurationBlocks(session: ReadySession, blocks: readonly number[]): Promise<Map<number, Uint8Array>> {
+    const data = new Map<number, Uint8Array>();
+    for (const block of blocks) data.set(block, await this.readBlock(session.transport, session.firmware, block));
+    return data;
+  }
+
+  private async readDynamicsBlocks(session: ReadySession, blocks: readonly number[]): Promise<Map<number, Uint8Array>> {
+    const data = await this.readConfigurationBlocks(session, blocks);
+    if (session.firmware === 'DSP408 V0104') {
+      for (const [block, bytes] of data) session.blocks.set(block, bytes);
+    }
+    return data;
+  }
+
+  private async readStoredConfiguration<T>(
+    session: ReadySession,
+    parameter: 'PEQ' | 'routing matrix' | 'preset directory' | 'output limiters' | 'input gates' | 'compressors'
+      | 'channel name' | 'FIR/IIR mode' | 'FIR generator settings' | 'FIR coefficients',
+    read: () => Promise<T>,
+  ): Promise<T> {
+    try {
+      const actual = await read();
+      this.assertActive(session);
+      return actual;
+    } catch (error) {
+      const text = `The ${parameter} could not be read. Reconnect and check the stored values.`;
+      this.fail(session, text);
+      throw new Error(text, { cause: error });
+    }
+  }
+
+  private async writeAndReadBack<T>(
+    session: ReadySession, payload: Buffer, read: () => Promise<T>, ackTimeout = REQUEST_TIMEOUT,
+    readbackError = 'The DSP acknowledged the change. The stored value could not be read back.',
+  ): Promise<T> {
+    try {
+      await session.transport.request(payload, isAck, ackTimeout);
+    } catch (error) {
+      const text = 'The DSP did not acknowledge the change. Reconnect and check the stored value.';
+      this.fail(session, text);
+      throw new Error(text, { cause: error });
+    }
+    try {
+      const actual = await read();
+      this.assertActive(session);
+      return actual;
+    } catch (error) {
+      this.fail(session, readbackError);
+      throw new Error(readbackError, { cause: error });
+    }
+  }
+
+  private async readMeters(session: ReadySession): Promise<void> {
+    const reply = await session.transport.request(requestCommand(0x40),
+      payload => isReply(payload, 0x40), REQUEST_TIMEOUT);
+    if (isMiniFirmware(session.firmware)) {
+      const { meters, input } = decodeMiniMeters(reply, session.blocks);
+      session.meters = meters;
+      session.miniInput = input;
+    } else {
+      session.meters = decodeMeters(session.firmware, reply, session.blocks);
+    }
+  }
+
+  private async readLiveMeters(session: ReadySession): Promise<void> {
+    const transport = session.transport;
+    if (!(transport instanceof TcpTransport)) {
+      await this.readMeters(session);
+      return;
+    }
+    const { reply, expired } = await transport.pollMeter(() => {
+      this.assertActive(session);
+      session.meters = [];
+      session.awaitingFreshMeters = true;
+      this.updateSnapshot(session, this.state.message);
+    }, REQUEST_TIMEOUT);
+
+    const sample = decodeMeters(session.firmware, reply, session.blocks);
+    if (expired) {
+      // Validate and retire the old response before asking for one fresh sample.
+      await this.readMeters(session);
+    } else {
+      session.meters = sample;
+    }
+    session.awaitingFreshMeters = false;
+  }
+
+  private scheduleMeters(session: ReadySession): void {
+    session.timer = setTimeout(() => {
+      void this.enqueue(session, async () => {
+        try {
+          await this.readLiveMeters(session);
+          this.assertActive(session);
+          this.updateSnapshot(session, this.state.message);
+          this.scheduleMeters(session);
+        } catch (error) {
+          // Invalidate the session before releasing queued writes.
+          this.fail(session, message(error));
+        }
+      }).catch(error => this.fail(session, message(error)));
+    }, METER_INTERVAL);
+    session.timer.unref();
+  }
+
+  private enqueue<T>(session: ReadySession, operation: () => Promise<T>): Promise<T> {
+    const result = session.queue.then(() => {
+      this.assertActive(session);
+      return operation();
+    });
+    session.queue = result.then(() => undefined, () => undefined);
+    return result;
+  }
+
+  private updateSnapshot(session: ReadySession, statusMessage: string | null): void {
+    this.state = {
+      phase: 'connected',
+      firmware: session.firmware,
+      activePreset: session.activePreset,
+      transport: session.kind,
+      ...(session.miniInput ? { miniInput: session.miniInput } : {}),
+      channels: meterChannelIndexes(session.firmware).map((index, meterIndex) => {
+        const name = CHANNELS[index];
+        if (isMeterOnlyFirmware(session.firmware)) {
+          return { ...emptyChannel(name, index), ...session.meters[meterIndex] };
+        }
+        const settings = decodeChannelSettings(session.firmware, index, session.blocks);
+        const timing = session.timing[index];
+        const storedName = session.channelNames[index] ?? null;
+        const firMode = session.firModes[index];
+        // Meter recovery pauses writes without changing the editor's confirmed baseline.
+        const timingWritable = session.kind === 'tcp';
+        return {
+          ...emptyChannel(name, index),
+          label: decodeName(storedName),
+          ...(storedName ? { nameRevision: storedName.toString('hex') } : {}),
+          ...settings,
+          ...timing,
+          ...session.meters[index],
+          crossover: session.crossovers[index] ?? null,
+          ...(firMode === undefined ? {} : { firMode }),
+          delayWritable: timingWritable && timing?.delayMs != null,
+          polarityWritable: timingWritable && timing?.polarityInverted != null,
+          gainWritable: !session.awaitingFreshMeters && settings.gainDb !== null && permitsWrite(session, index, 'gain'),
+          muteWritable: !session.awaitingFreshMeters && settings.muted !== null && permitsWrite(session, index, 'mute'),
+        };
+      }),
+      message: statusMessage,
+      awaitingFreshMeters: session.awaitingFreshMeters,
+    };
+  }
+
+  private readySession(forWrite = true): ReadySession {
+    const session = this.live;
+    if (!session?.transport || !session.firmware || this.state.phase !== 'connected') {
+      throw new Error('Connect a DSP first.');
+    }
+    if (isMeterOnlyFirmware(session.firmware)) {
+      throw new Error(`${session.firmware} meters are read-only.`);
+    }
+    if (forWrite && session.presetChange) throw new Error(`Wait for the preset ${session.presetChange} before changing settings.`);
+    if (forWrite && session.awaitingFreshMeters) throw new Error('Wait for a fresh meter sample before changing settings.');
+    return session as ReadySession;
+  }
+
+  private lanSession(forWrite = true): LanSession {
+    const session = this.readySession(forWrite);
+    if (session.kind !== 'tcp' || !(session.transport instanceof TcpTransport)) {
+      throw new Error('This setting requires a LAN connection.');
+    }
+    return session as LanSession;
+  }
+
+  private firGeneratorSession(forWrite: boolean): ReadySession {
+    const session = forWrite ? this.lanSession() : this.readySession(false);
+    if (session.firmware !== 'FIR408 V0113P') throw new Error('The FIR generator is only available on FIR408 V0113P.');
+    return session;
+  }
+
+  private assertActive(session: Session): void {
+    if (this.live !== session) throw new Error('The connection has ended.');
+  }
+
+  private fail(session: Session, text: string): void {
+    if (this.live !== session) return;
+    this.release();
+    this.state = offline('error', text, session.kind);
+  }
+
+  private release(): void {
+    const session = this.live;
+    this.live = null;
+    if (!session) return;
+    if (session.timer) clearTimeout(session.timer);
+    session.abort.abort();
+    session.transport?.close();
+  }
+}

@@ -1,0 +1,212 @@
+import { app, BrowserWindow, dialog, ipcMain, type IpcMainInvokeEvent } from 'electron';
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { DesktopController } from './controller.js';
+import { exportFirCoefficients } from './fir-export.js';
+import { listUsbDevices } from './usb-transport.js';
+import type {
+  CompressorValues, ConnectionTarget, CrossoverPass, FirGeneratorValues, FirMode, GateValues, LimiterValues, PeqValues,
+} from './types.js';
+
+const appData = app.getPath('appData');
+if (app.getPath('userData') === join(appData, app.getName())) {
+  const existingProfile = join(appData, 'DSP408 Controller');
+  mkdirSync(existingProfile, { recursive: true });
+  app.setPath('userData', existingProfile);
+}
+
+const controller = new DesktopController();
+const page = join(app.getAppPath(), 'ui', 'index.html');
+const pageUrl = pathToFileURL(page).href;
+let window: BrowserWindow | null = null;
+
+function requireAppWindow(event: IpcMainInvokeEvent): BrowserWindow {
+  if (!window || event.sender !== window.webContents || event.senderFrame?.url !== pageUrl ||
+      event.senderFrame.parent) {
+    throw new Error('This request does not belong to the controller window.');
+  }
+  return window;
+}
+
+function registerHandlers(): void {
+  ipcMain.handle('dsp:snapshot', event => {
+    requireAppWindow(event);
+    return controller.getSnapshot();
+  });
+  ipcMain.handle('dsp:usb-devices', event => {
+    requireAppWindow(event);
+    return listUsbDevices();
+  });
+  ipcMain.handle('dsp:connect', (event, target: ConnectionTarget) => {
+    requireAppWindow(event);
+    return controller.connect(target);
+  });
+  ipcMain.handle('dsp:disconnect', event => {
+    requireAppWindow(event);
+    return controller.disconnect();
+  });
+  ipcMain.handle('dsp:channel-name', (event, index: number, name: string, revision: string) => {
+    requireAppWindow(event);
+    return controller.setChannelName(index, name, revision);
+  });
+  ipcMain.handle('dsp:fir-mode', (event, index: number, mode: FirMode, expectedMode: FirMode) => {
+    requireAppWindow(event);
+    return controller.setFirMode(index, mode, expectedMode);
+  });
+  ipcMain.handle('dsp:fir-generators', event => {
+    requireAppWindow(event);
+    return controller.getFirGenerators();
+  });
+  ipcMain.handle('dsp:fir-generator', (event, index: number, values: FirGeneratorValues, revision: string) => {
+    requireAppWindow(event);
+    return controller.setFirGenerator(index, values, revision);
+  });
+  ipcMain.handle('dsp:fir-export', (event, index: number, language: 'en' | 'de') => {
+    const parent = requireAppWindow(event);
+    if (language !== 'en' && language !== 'de') throw new Error('Invalid export language.');
+    return exportFirCoefficients(() => controller.readFirCoefficients(index), async () => {
+      requireAppWindow(event);
+      const channel = controller.getSnapshot().channels[index].name;
+      const german = language === 'de';
+      const selection = await dialog.showSaveDialog(parent, {
+        title: german ? 'FIR-Koeffizienten exportieren' : 'Export FIR coefficients',
+        defaultPath: `DSP408-${channel}-FIR-512.txt`,
+        filters: [{ name: german ? 'Textdateien' : 'Text files', extensions: ['txt'] }],
+      }).catch(error => {
+        throw new Error('The FIR coefficient save dialog could not be opened.', { cause: error });
+      });
+      if (selection.canceled) return undefined;
+      requireAppWindow(event);
+      return selection.filePath;
+    });
+  });
+  ipcMain.handle('dsp:gain', (event, index: number, value: number) => {
+    requireAppWindow(event);
+    return controller.setGain(index, value);
+  });
+  ipcMain.handle('dsp:mute', (event, index: number, value: boolean) => {
+    requireAppWindow(event);
+    return controller.setMute(index, value);
+  });
+  ipcMain.handle('dsp:delay', (event, index: number, value: number) => {
+    requireAppWindow(event);
+    return controller.setDelay(index, value);
+  });
+  ipcMain.handle('dsp:polarity', (event, index: number, value: boolean) => {
+    requireAppWindow(event);
+    return controller.setPolarity(index, value);
+  });
+  ipcMain.handle('dsp:presets', event => {
+    requireAppWindow(event);
+    return controller.getPresets();
+  });
+  ipcMain.handle('dsp:preset-recall', (event, slot: number, revision: string) => {
+    requireAppWindow(event);
+    return controller.recallPreset(slot, revision);
+  });
+  ipcMain.handle('dsp:preset-store', (event, slot: number, name: string, revision: string, overwrite: boolean) => {
+    requireAppWindow(event);
+    return controller.storePreset(slot, name, revision, overwrite);
+  });
+  ipcMain.handle('dsp:limiters', event => {
+    requireAppWindow(event);
+    return controller.getLimiters();
+  });
+  ipcMain.handle('dsp:limiter-write', (event, index: number, values: LimiterValues, revision: string) => {
+    requireAppWindow(event);
+    return controller.setLimiter(index, values, revision);
+  });
+  ipcMain.handle('dsp:gates', event => {
+    requireAppWindow(event);
+    return controller.getGates();
+  });
+  ipcMain.handle('dsp:gate', (event, index: number, values: GateValues, revision: string) => {
+    requireAppWindow(event);
+    return controller.setGate(index, values, revision);
+  });
+  ipcMain.handle('dsp:compressors', event => {
+    requireAppWindow(event);
+    return controller.getCompressors();
+  });
+  ipcMain.handle('dsp:compressor', (event, index: number, values: CompressorValues, revision: string) => {
+    requireAppWindow(event);
+    return controller.setCompressor(index, values, revision);
+  });
+  ipcMain.handle('dsp:matrix-read', event => {
+    requireAppWindow(event);
+    return controller.getMatrix();
+  });
+  ipcMain.handle('dsp:matrix-route', (event, index: number, mask: number, revision: string) => {
+    requireAppWindow(event);
+    return controller.setRoute(index, mask, revision);
+  });
+  ipcMain.handle('dsp:matrix-gain', (event, index: number, input: number, db: number, revision: string) => {
+    requireAppWindow(event);
+    return controller.setMatrixGain(index, input, db, revision);
+  });
+  ipcMain.handle('dsp:peq-read', (event, index: number) => {
+    requireAppWindow(event);
+    return controller.getPeq(index);
+  });
+  ipcMain.handle('dsp:peq-write', (event, index: number, band: number, values: PeqValues, revision: string) => {
+    requireAppWindow(event);
+    return controller.setPeq(index, band, values, revision);
+  });
+  ipcMain.handle('dsp:crossover', (event, index: number, pass: CrossoverPass, frequencyHz: number, mode: string, revision: string) => {
+    requireAppWindow(event);
+    return controller.setCrossover(index, pass, frequencyHz, mode, revision);
+  });
+}
+
+async function openWindow(): Promise<void> {
+  const created = new BrowserWindow({
+    title: app.getName(),
+    width: 1150,
+    height: 820,
+    minWidth: 640,
+    minHeight: 520,
+    backgroundColor: '#111614',
+    autoHideMenuBar: true,
+    show: false,
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      preload: join(__dirname, 'preload.js'),
+    },
+  });
+  window = created;
+  created.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  created.webContents.on('will-navigate', event => event.preventDefault());
+  created.webContents.session.setPermissionRequestHandler((_page, _permission, callback) => callback(false));
+  created.webContents.on('render-process-gone', () => controller.disconnect());
+  created.on('closed', () => {
+    if (window === created) {
+      window = null;
+      controller.disconnect();
+    }
+  });
+  created.once('ready-to-show', () => created.show());
+  await created.loadFile(page);
+}
+
+function showController(): void {
+  void openWindow().catch(error => {
+    console.error('The controller window could not be opened.', error);
+    app.exit(1);
+  });
+}
+
+void app.whenReady().then(() => {
+  registerHandlers();
+  showController();
+  app.on('activate', () => {
+    if (!window) showController();
+  });
+});
+
+app.on('before-quit', () => controller.disconnect());
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit();
+});
