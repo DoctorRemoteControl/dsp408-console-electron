@@ -114,10 +114,10 @@ for (const firmware of ['DSP408 V0104', 'FIR408 V0113P'] as const) {
     assert.ok(snapshot.channels.every(channel => !channel.delayWritable && !channel.polarityWritable));
     assert.deepEqual(snapshot.channels.map(channel => Boolean(channel.crossover)),
       Array.from({ length: 12 }, (_, index) => !fir || index >= 4));
-    assert.ok(snapshot.channels.every(channel => !channel.crossover ||
-      (!channel.crossover.hp.writable && !channel.crossover.lp.writable)));
+    assert.ok(snapshot.channels.every(channel => !channel.crossover || !channel.crossover.hp.writable ||
+      (fir && channel.index >= 4 && channel.linkGroup?.members.length === 1)));
     assert.equal(snapshot.channels[row].crossover?.revision, pair);
-    assert.deepEqual(snapshot.channels[row].crossover?.hp, { frequencyHz: 1000, mode: 'lr24', writable: false });
+    assert.deepEqual(snapshot.channels[row].crossover?.hp, { frequencyHz: 1000, mode: 'lr24', writable: fir });
     assert.equal(snapshot.channels[row].crossover?.lp.mode, 'lr48');
     assert.deepEqual(snapshot.channels.filter(channel => channel.gainWritable).map(channel => channel.name),
       fir ? ['InB', 'InC', 'Out1', 'Out3', 'Out4', 'Out5', 'Out6', 'Out8'] : []);
@@ -130,7 +130,13 @@ for (const firmware of ['DSP408 V0104', 'FIR408 V0113P'] as const) {
     await assert.rejects(controller.setMute(11, true), /read-only/);
     await assert.rejects(controller.setDelay(11, 1), /LAN connection/);
     await assert.rejects(controller.setPolarity(11, true), /LAN connection/);
-    await assert.rejects(controller.setCrossover(11, 'hp', 80, 'lr24', '0000000000000000'), /LAN connection/);
+    if (fir) {
+      assert.equal((await controller.setCrossover(11, 'hp', 80, 'lr24', '0000000000000000')).status, 'stale');
+      await assert.rejects(controller.setFirMode(5, 'fir', 'iir'), /link/i);
+    } else {
+      await assert.rejects(controller.setCrossover(11, 'hp', 80, 'lr24', '000000000000'), /read-only/i);
+      await assert.rejects(controller.setFirMode(11, 'fir', 'iir'), /read-only/i);
+    }
     if (fir) {
       await assert.rejects(controller.getTestTone(), /requires/i);
     } else {
@@ -148,9 +154,8 @@ for (const firmware of ['DSP408 V0104', 'FIR408 V0113P'] as const) {
     await assert.rejects(controller.setTestToneSine(17), /LAN connection/);
     const beforeName = requests.length;
     await assert.rejects(controller.setChannelName(11, 'Mixer', '0000000000000000'), /LAN connection/);
-    await assert.rejects(controller.setFirMode(11, 'fir', 'iir'), /LAN connection/);
     assert.equal(requests.length, beforeName);
-    assert.ok(requests.every(request => ![0x31, 0x32, 0x34, 0x35, 0x36, 0x38, 0x39, 0x3d].includes(request[3])));
+    assert.ok(requests.every(request => ![0x31, 0x32, 0x34, 0x35, 0x36, 0x38, 0x39, 0x3d, 0x4c].includes(request[3])));
 
     if (firmware === 'FIR408 V0113P') {
       const result = await controller.setGain(11, -6);

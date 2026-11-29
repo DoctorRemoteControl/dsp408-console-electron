@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { createHost } from "../console/console-adapter.js";
 import { DesktopController } from "../dist/src/controller.js";
 import { MiniPresetSimulation } from "../dist/src/mini-simulation.js";
+import { usbProcessingPeer } from "../dist/test/usb-processing-fixture.js";
 import { simulatedDsp, interruptedCompactLinkDsp } from "../dist/test/simulated-dsp.js";
 
 function storage() {
@@ -228,4 +229,32 @@ test("direct USB processing capabilities follow the native identity check, chann
   assert.equal(profile.writeChannels["--set-limiter"].includes("Out4"), false);
   state.firmware = "DSP408 V0104P";
   assert.deepEqual((await host.describe()).writes, []);
+});
+
+test("USB crossover keeps a pass with unknown Q read-only while the other pass accepts a checked edit", async () => {
+  const peer = usbProcessingPeer("FIR408 V0113P");
+  peer.image[1350] = 37; // Out8 high-pass Q
+  peer.image.writeUInt16LE(3, peer.links[4]);
+  peer.image.writeUInt16LE(0, peer.links[5]);
+  const controller = new DesktopController(async () => peer.open());
+  const host = createHost(controller, storage(), storage());
+  try {
+    await host.connect({ transport: "usb", id: "/dev/hidraw9" });
+    const profile = await host.describe();
+    const independent = ["Out3", "Out4", "Out5", "Out6", "Out7", "Out8"];
+    assert.deepEqual(profile.writeChannels["--set-crossover"], independent);
+    assert.deepEqual(profile.writeChannels["--set-fir-mode"], independent);
+    assert.equal(profile.writes.includes("fir-generator"), false);
+    const snapshot = await host.request("crossovers-json");
+    assert.equal(snapshot.outputs.at(-1).hp.writable, false);
+    const body = { channel: "Out8", value: "hp", arg1: "1000", arg2: "lr24", settings_version: snapshot.settings_version };
+    await assert.rejects(host.request("crossover", { method: "POST", body }), { httpStatus: 403 });
+    const lp = await host.request("crossover", { method: "POST", body: { ...body, value: "lp" } });
+    assert.equal(lp.readback.lp.mode, "lr24");
+    assert.equal(lp.readback.hp.writable, false);
+    assert.deepEqual(peer.requests.filter(p => [0x31, 0x32].includes(p[3])).map(p => p.subarray(3).toString("hex")),
+      ["310baa000a1d"]);
+  } finally {
+    await host.disconnect();
+  }
 });

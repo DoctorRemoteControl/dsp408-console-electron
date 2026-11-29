@@ -165,7 +165,7 @@ function describeDevice(state) {
     readable("crossovers-json", mini ? outputs : enabled((c) => c.crossover));
     editable(
       "crossover",
-      enabled((c) => tcp && (c.crossover?.hp.writable || c.crossover?.lp.writable))
+      enabled((c) => (tcp || (fir && usbProcessing)) && (c.crossover?.hp.writable || c.crossover?.lp.writable))
     );
     if (full || mini) {
       readable("peq-json", mini ? outputs : all);
@@ -192,11 +192,8 @@ function describeDevice(state) {
         "fir-mode-json",
         enabled((c) => c.firMode != null)
       );
+      if (tcp || usbProcessing) editable("fir-mode", processingTargets(enabled((c) => c.firMode != null)));
       if (tcp) {
-        editable(
-          "fir-mode",
-          enabled((c) => c.firMode != null)
-        );
         editable("fir-generator", ["Out1", "Out2", "Out8"]);
         readChannels["fir-export"] = ["InA", "InB", "Out8"];
         writes.add("fir-export");
@@ -250,6 +247,7 @@ function filterRecord(filter) {
   return {
     frequency_hz: filter.frequencyHz,
     mode: filter.mode,
+    ...(filter.writable === false ? { writable: false } : {}),
     ...(filter.frequencyRaw !== undefined ? { frequency_raw: filter.frequencyRaw, mode_raw: filter.modeRaw } : {})
   };
 }

@@ -2,7 +2,7 @@ import { decodeMiniSettings, miniName, type MiniChannelReadback } from './mini-s
 import { isIP } from 'node:net';
 import { isDeepStrictEqual } from 'node:util';
 import {
-  buildLinkEdit, configurationHash, linkEditEndpoint, linkEditProgress, linkMasks, linkRecoverySignature,
+  activeFirTaps, buildLinkEdit, configurationHash, FIR_TAP_LIMIT, linkEditEndpoint, linkEditProgress, linkMasks, linkRecoverySignature,
   masksAfter, restoreLinkPlan, sameMasks, supportsChannelLinkEditing, verifyLinkFirBudget,
 } from './channel-link-edit.js';
 import {
@@ -29,7 +29,7 @@ import {
   readCompactOutputDynamicsRecord, readCompactPeqState, readCompressorRecord, readCrossoverRecord, readFirGeneratorRecord, readGateRecord, readLimiterRecord, readLinkWords, readMatrixRecord,
   readPeqRecord, readPresetAvailability,
   readPresetDirectoryName, requestCommand, requiredBlocks, requiredUsbBlocks, sameCrossoverCompanion, supportsCompactCrossover, supportsCompactMatrix, supportsCompactPeq, supportsCompactScalars,
-  testToneBlock, testToneSineFrequency, timingLocation, trimNamePadding, type MatrixChange, type TestToneFirmware, type TimingField,
+  testToneBlock, testToneSineFrequency, timingLocation, trimNamePadding, validLinkBank, type MatrixChange, type TestToneFirmware, type TimingField,
 } from './protocol.js';
 import { ResponseTimeout, TcpTransport } from './transport.js';
 import { isUsbDevicePath, UsbTransport } from './usb-transport.js';
@@ -135,6 +135,11 @@ function validateTarget(target: ConnectionTarget): ConnectionTarget {
 function permitsWrite(session: ReadySession, index: number, parameter: 'gain' | 'mute'): boolean {
   return session.kind === 'tcp' ||
     (parameter === 'gain' && session.transport.usbGainWritable === true && session.linkGroups?.[index]?.members.length === 1);
+}
+
+function permitsFilterWrite(session: Session, firmware: Firmware): boolean {
+  return session.kind === 'tcp' ? firmware !== DSP408_V0104P :
+    firmware === 'FIR408 V0113P' && session.transport?.usbProcessingWritable === true;
 }
 
 function permitsDynamicsWrite(session: ReadySession, index: number): boolean {
@@ -271,25 +276,49 @@ export class DesktopController {
   }
 
   async setFirMode(index: number, mode: FirMode, expectedMode: FirMode): Promise<FirModeEditResult> {
-    const session = this.lanSession();
+    const session = this.filterEditSession();
     const location = firModeLocation(session.firmware, index);
     if (!location) throw new Error('FIR/IIR mode is only available for FIR408 V0113P outputs.');
     const target = encodeFirMode(mode);
     const expected = encodeFirMode(expectedMode);
     const payload = requestCommand(0x4c, [index, target]);
 
+    const usb = session.kind === 'usb';
+    const activate = usb && mode === 'fir';
+    const blocks = activate ? Array.from({ length: configurationBlockCount(session.firmware) }, (_, i) => i) :
+      [...new Set([location.block, ...(usb ? channelLinkBlocks(session.firmware) : [])])];
+
     return this.enqueue(session, async () => {
       const readCurrent = async () => {
-        const data = await this.readBlock(session.transport, session.firmware, location.block);
-        return data[location.offset];
+        const data = await this.readConfigurationBlocks(session, blocks);
+        const raw = data.get(location.block)![location.offset];
+        const masks = usb ? linkMasks(session.firmware, data) : [];
+        let taps = 0;
+        if (activate) {
+          const image = Buffer.concat([...data.values()]);
+          image[location.block * BLOCK_SIZE + location.offset] = target;
+          taps = activeFirTaps(masks, image);
+        }
+        return { raw, masks, taps };
       };
       const before = await this.readStoredConfiguration(session, 'FIR/IIR mode', readCurrent);
-      if (before !== expected) {
-        session.firModes[index] = decodeFirMode(before);
+      if (before.raw !== expected) {
+        session.firModes[index] = decodeFirMode(before.raw);
         this.updateSnapshot(session, 'The FIR/IIR mode changed. Review the current value before applying.');
         return { status: 'stale', snapshot: this.state };
       }
-      const actual = await this.writeAndReadBack(session, payload, readCurrent);
+      if (usb && (!isUnlinkedChannel(before.masks.slice(FIRST_OUTPUT), index) ||
+          (activate && !validLinkBank(before.masks.slice(0, FIRST_OUTPUT))))) {
+        throw new Error('Linked channels or invalid link settings prevent this edit.');
+      }
+      if (before.taps > FIR_TAP_LIMIT) throw new Error('The selected signal path would exceed 4096 FIR taps.');
+      const actual = await this.writeAndReadBack(session, payload, async () => {
+        const after = await readCurrent();
+        if (usb && (after.raw !== target || !sameMasks(before.masks, after.masks) || after.taps > FIR_TAP_LIMIT)) {
+          throw new Error('The FIR/IIR mode, channel links or tap budget could not be verified.');
+        }
+        return after.raw;
+      });
       session.firModes[index] = decodeFirMode(actual);
       const verified = actual === target;
       this.updateSnapshot(session, verified ? null : CHANGE_MISMATCH);
@@ -377,7 +406,7 @@ export class DesktopController {
   async setCrossover(
     index: number, pass: CrossoverPass, frequencyHz: number, mode: string, revision: string,
   ): Promise<CrossoverEditResult> {
-    const session = this.lanSession(true, 'crossover');
+    const session = this.filterEditSession('crossover');
     if (pass !== 'hp' && pass !== 'lp') throw new RangeError('Invalid crossover pass.');
     if (typeof revision !== 'string' || revision.length !== crossoverRecordSize(session.firmware) * 2 ||
         !/^[0-9a-f]+$/.test(revision)) {
@@ -418,7 +447,7 @@ export class DesktopController {
       const actual = await this.writeAndReadBack(session, change.payload, readCurrent);
       const verified = actual.record.equals(change.expected);
       const linksChanged = before.links.some((word, i) => word !== actual.links[i]);
-      if (linksChanged || (compact && !verified)) {
+      if (linksChanged || ((compact || session.kind === 'usb') && !verified)) {
         const text = 'The crossover change could not be verified. Reconnect and check the stored values.';
         this.fail(session, text);
         throw new Error(text);
@@ -1063,7 +1092,7 @@ export class DesktopController {
   }
 
   private loadCrossovers(session: Session, firmware: Firmware, blocks: ReadonlyMap<number, Uint8Array>): void {
-    const writable = session.kind === 'tcp' && firmware !== DSP408_V0104P;
+    const writable = permitsFilterWrite(session, firmware);
     for (const index of meterChannelIndexes(firmware)) {
       const pair = decodeCrossoverPair(readCrossoverRecord(firmware, index, blocks));
       session.crossovers[index] = !pair || writable ? pair : {
@@ -1608,6 +1637,12 @@ export class DesktopController {
     if (forWrite && session.presetChange) throw new Error(`Wait for the preset ${session.presetChange} before changing settings.`);
     if (forWrite && session.awaitingFreshMeters) throw new Error('Wait for a fresh meter sample before changing settings.');
     return session as ReadySession;
+  }
+
+  private filterEditSession(operation?: 'crossover'): ReadySession {
+    const session = this.readySession(true, operation);
+    if (!permitsFilterWrite(session, session.firmware)) throw new Error('Filters are read-only on this connection.');
+    return session;
   }
 
   private processingSession(operation: 'dynamics' | 'peq'): ReadySession {

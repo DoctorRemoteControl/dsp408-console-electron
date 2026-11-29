@@ -78,8 +78,8 @@ export const FIR_EXPORT_TAPS = 512;
 export const FIR_WINDOW_TAPS = 13;
 const FIR_WINDOW_DATA_OFFSET = 7;
 const FIR_WINDOW_REPLY_SIZE = FIR_WINDOW_DATA_OFFSET + 4 * FIR_WINDOW_TAPS;
-const MAX_FREQUENCY_RAW = 300;
-const CROSSOVER_MAX_Q = 36;
+export const MAX_FREQUENCY_RAW = 300;
+export const CROSSOVER_MAX_Q = 36;
 const FREQUENCY_STEP = 1.023373891996775;
 export const CROSSOVER_MODES = [
   'bypass', 'bw6', 'bs6', 'bw12', 'bs12', 'lr12', 'bw18', 'bs18', 'bw24', 'bs24', 'lr24',

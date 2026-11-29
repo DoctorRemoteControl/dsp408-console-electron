@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import fs from 'node:fs/promises';
 import { dirname } from 'node:path';
-import { compressorChannels, decodeCompressorRecord, decodeGateRecord, decodeLimiterRecord, decodePeqRecord,
+import { CROSSOVER_MAX_Q, CROSSOVER_MODES, MAX_FREQUENCY_RAW, compressorChannels, decodeCompressorRecord,
+  decodeGateRecord, decodeLimiterRecord, decodePeqRecord,
   encodeFrame, FrameDecoder, isAck, isMiniFirmware, isReply, peqBandCount } from './protocol.js';
 import type { DspTransport, UsbDevice } from './types.js';
 import { isWindowsUsbSelector, listWindowsUsbDevices, openWindowsHid } from './windows-hid.js';
@@ -163,6 +164,16 @@ function validateRequest(command: Buffer, miniConfirmed: boolean, miniLinks: boo
       if (processingFirmware && compressorChannels(processingFirmware).includes(command[4]) &&
           decodeCompressorRecord(processingFirmware, command[4], command.subarray(5), true)?.writable) return;
       break;
+    case 0x31:
+    case 0x32:
+      if (processingFirmware === 'FIR408 V0113P' && command.length === 9 && command[4] >= 4 && command[4] < 12 &&
+          command.readUInt16LE(5) <= MAX_FREQUENCY_RAW &&
+          command[7] < CROSSOVER_MODES.length && command[8] <= CROSSOVER_MAX_Q) return;
+      break;
+    case 0x4c:
+      if (processingFirmware === 'FIR408 V0113P' && command.length === 6 &&
+          command[4] >= 4 && command[4] < 12 && command[5] <= 1) return;
+      break;
     case 0x33:
       if (processingFirmware && command.length === 13 && command[4] < 12 &&
           command[5] < peqBandCount(command[4]) && command[12] <= 1 &&
@@ -192,10 +203,13 @@ function matchesReply(command: Buffer, reply: Buffer): boolean {
     case 0x3b:
       return isReply(reply, 0x01);
     case 0x30:
+    case 0x31:
+    case 0x32:
     case 0x33:
     case 0x34:
     case 0x3e:
     case 0x3f:
+    case 0x4c:
       return isAck(reply);
     default:
       return isReply(reply, command[3]);

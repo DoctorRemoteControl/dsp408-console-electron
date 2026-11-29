@@ -42,7 +42,7 @@ offline, disconnect and choose **Simulator** in **Device connection**.
 | Firmware | Ethernet | Linux USB HID | Windows x64 USB HID |
 | --- | --- | --- | --- |
 | DSP408 V0104 | Live meters, settings and preset reads, supported settings edits, channel link edits and preset recall/store | Live meters, checked EQ, input gate, output compressor and limiter edits, plus crossover, link and test-tone readback | Same USB controls as Linux |
-| FIR408 V0113P | Live meters, read-only channel links, supported settings edits and preset recall/store | Live meters, checked channel gain, EQ, input gate, input compressor and output limiter edits, plus channel link and output crossover readback | Same USB controls as Linux |
+| FIR408 V0113P | Live meters, read-only channel links, supported settings edits and preset recall/store | Live meters, checked channel gain, EQ, input gate, input compressor, output limiter, output crossover and FIR/IIR signal path edits, plus channel link readback | Same USB controls as Linux |
 | FIR408 V0115P | Live meters and channel link edits | Live meters and read-only channel links | Same reads as Linux |
 | DSP204 and DSP206 V0104 / V0104P | Live meters and channel link, gain, mute, delay, crossover, PEQ, routing, dynamics and test tone edits | Live meters and read-only crossovers and channel links | Same reads as Linux |
 | DSP408 V0104P | Live meters, channel link edits and read-only crossovers, dynamics and test tone | Live meters and read-only crossovers, channel links, dynamics and test tone | Same reads as Linux |
@@ -187,10 +187,12 @@ bytes after the DSP acknowledgment.
 
 ### FIR408 V0113P signal path and coefficients
 
-**Signal path** shows whether each FIR408 V0113P output uses IIR or FIR.
-Over Ethernet, select the mode for Out1 through Out8. The app checks the
-mode before writing, requires the DSP acknowledgment, and reads the mode
-back to confirm the change. USB shows the mode read-only.
+In **Crossovers**, select an output, choose **IIR** or **FIR** under **Signal path**
+and select **Apply**. The DSP confirms the mode on Out1 through Out8 over Ethernet
+or direct USB. Confirmed IIR shows the stored high-pass and low-pass. Confirmed
+FIR shows the generator. On USB the output must be independent. Before activating
+FIR the controller counts active input and output taps across both link banks,
+including linked members. It checks the 4096-tap limit again after the DSP acknowledges.
 
 On FIR408 V0113P, **FIR generator** reads filter type, window, high-pass
 and low-pass frequencies, and tap count for all eight outputs on demand.
@@ -216,7 +218,7 @@ underlying DSP record changes. The V0104, DSP204, DSP206 and FIR408 V0113P edito
 the owner and peers and lock the filter controls when a group is linked
 or cannot be confirmed. The app checks the complete input or output bank of link words
 before writing and again after the DSP acknowledgment. FIR408 V0113P
-supports crossover editing on independent outputs.
+supports crossover editing on independent outputs over Ethernet and direct USB.
 Delay accepts 0 to 680 ms and follows the editors' whole-step conversion at
 96 steps per millisecond. The native controller verifies the stored step after each edit.
 
@@ -290,13 +292,19 @@ within the additional 1.2-second grace period is discarded after validation.
 A fresh request then supplies the visible levels. The connection closes
 if either response fails. Startup and USB retain their normal meter deadline.
 
-## Gain, EQ and dynamics over direct USB
+## Gain, crossovers, EQ and dynamics over direct USB
 
 Select **USB** in **Device connection** and connect. On FIR408 V0113P, open the
 channel strip in **Overview**, set **Target gain** and select **Apply**. The
 four inputs and eight outputs each have their own gain control when independent.
 The strip shows the confirmed gain from the DSP. A read-only strip displays
 a read-only message in its expanded controls.
+
+For FIR408 V0113P crossovers, open **Crossovers**, select an independent
+output and choose **IIR** to edit its high-pass or low-pass. Set the cutoff
+and filter mode, then select **Apply high-pass** or **Apply low-pass**. Each
+edit verifies the stored pair, including both Q indices. Choose **FIR** in the
+same view to use the stored FIR filter.
 
 For EQ and dynamics, open **Channel** and select the input or output to edit. **Open EQ editor** opens the band controls.
 The **Gate**, **Compressor** and **Limiter** buttons take you to that channel’s

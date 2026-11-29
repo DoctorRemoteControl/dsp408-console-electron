@@ -9,6 +9,9 @@ export function usbProcessingPeer(firmware: 'FIR408 V0113P' | 'DSP408 V0104') {
   const links = fir ? [152, 290, 428, 566, 674, 782, 890, 998, 1106, 1214, 1322, 1430]
     : [154, 294, 434, 574, 678, 782, 886, 990, 1094, 1198, 1302, 1406];
   links.forEach((address, i) => image.writeUInt16LE(1 << (i < 4 ? i : i - 4), address));
+  if (fir) {
+    for (let output = 0; output < 8; output++) Buffer.from('aa00c8000a140c1d', 'hex').copy(image, 588 + output * 108);
+  }
   const peq = fir ? 1360 : 1328, mask = fir ? 1458 : 1434;
   for (let i = 0; i < 9; i++) Buffer.from('7800aa001500', 'hex').copy(image, peq + i * 6);
   const compressor = fir ? 542 : 1382, limiter = fir ? 1414 : 1392, gate = fir ? 438 : 444;
@@ -37,6 +40,21 @@ export function usbProcessingPeer(firmware: 'FIR408 V0113P' | 'DSP408 V0104') {
             frame = encodeFrame(Buffer.from([1, 0, 1, 1]));
           } else {
             frame = fixture.respond(packet);
+          }
+          if (fir && (command === 0x31 || command === 0x32)) {
+            assert.equal(packet.length, 9);
+            assert.ok(channel >= 4 && channel < 12);
+            const pair = 588 + (channel - 4) * 108, pass = Number(command === 0x31);
+            image.writeUInt16LE(packet.readUInt16LE(5), pair + pass * 2);
+            image[pair + 4 + pass] = packet[7];
+            image[pair + 6 + pass] = packet[8];
+            peer.changeAfterWrite();
+          }
+          if (fir && command === 0x4c) {
+            assert.equal(packet.length, 6);
+            assert.ok(channel >= 4 && channel < 12 && packet[5] <= 1);
+            image[586 + (channel - 4) * 108] = packet[5];
+            peer.changeAfterWrite();
           }
           if (command === 0x27) {
             const block = image.subarray(channel * 50, channel * 50 + 50);

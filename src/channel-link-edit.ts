@@ -6,7 +6,7 @@ import {
 import type { ChannelLinkEditPlan, ChannelLinkOperation, Firmware, TcpTarget, TransportKind } from './types.js';
 
 const FIRST_OUTPUT = 4;
-const FIR_TAP_LIMIT = 4096;
+export const FIR_TAP_LIMIT = 4096;
 
 interface LinkEdit {
   readonly operation: ChannelLinkOperation;
@@ -127,8 +127,15 @@ export function linkRecoverySignature(edit: LinkEdit, firmware: Firmware, bytes:
 
 export function verifyLinkFirBudget(edit: LinkEdit, firmware: Firmware, bytes: Buffer): number | null {
   if (firmware !== FIR408_V0115P) return null;
+  const total = activeFirTaps(masksAfter(edit, edit.rows.length), bytes);
+  if (total > FIR_TAP_LIMIT) throw new Error('The proposed groups exceed 4096 FIR taps.');
+  return total;
+}
+
+// The FIR408 editor counts active taps of each owner once per linked member.
+export function activeFirTaps(masks: readonly number[], bytes: Buffer): number {
   let total = 0;
-  for (const [index, mask] of masksAfter(edit, edit.rows.length).entries()) {
+  for (const [index, mask] of masks.entries()) {
     let members = 0;
     for (let bits = mask; bits; bits &= bits - 1) members++;
     if (index < FIRST_OUTPUT) {
@@ -141,7 +148,6 @@ export function verifyLinkFirBudget(edit: LinkEdit, firmware: Firmware, bytes: B
       if (bytes.readUInt16LE(record + 18) && type) total += members * (type === 4 ? taps : 256 + 32 * taps);
     }
   }
-  if (total > FIR_TAP_LIMIT) throw new Error('The proposed groups exceed 4096 FIR taps.');
   return total;
 }
 

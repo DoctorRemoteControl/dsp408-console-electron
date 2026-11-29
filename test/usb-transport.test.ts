@@ -301,7 +301,12 @@ test('USB blocks unverified writes before sending and clears the gain gate on a 
   await transport.request(requestCommand(0x13), () => true);
   for (const invalid of [
     requestCommand(0x31, [11, 0x2c, 1, 20]),
-    requestCommand(0x32, [11, 0xaa, 0, 10, 36]),
+    requestCommand(0x32, [11, 0xaa, 0, 10, 37]),
+    requestCommand(0x31, [4, 45, 1, 20, 36]),
+    requestCommand(0x31, [3, 44, 1, 20, 36]),
+    requestCommand(0x32, [12, 44, 1, 20, 36]),
+    requestCommand(0x32, [11, 44, 1, 21, 36]),
+    requestCommand(0x31, [11, 44, 1, 20, 36, 0]),
     requestCommand(0x33, [11, 9, 120, 0, 170, 0, 21, 0, 1]),
     requestCommand(0x35, [11, 1]),
     requestCommand(0x36, [11, 1]),
@@ -315,7 +320,10 @@ test('USB blocks unverified writes before sending and clears the gain gate on a 
     requestCommand(0x3f, [11, 16, 0, 9, 0, 99, 0, 4, 0, 180, 0]),
     requestCommand(0x41, [11, 3, 0x18, 1]),
     requestCommand(0x4b, [4, 3, 0, 0xaa, 0, 0xaa, 0, 0, 0]),
-    requestCommand(0x4c, [11, 1]),
+    requestCommand(0x4c, [11, 2]),
+    requestCommand(0x4c, [3, 1]),
+    requestCommand(0x4c, [4]),
+    requestCommand(0x4c, [4, 0, 0]),
     requestCommand(0x34, [12, 0, 0]),
     requestCommand(0x34, [11, 0x91, 1]),
     requestCommand(0x34, [11, 0]),
@@ -408,7 +416,9 @@ test('processing writes require an exact USB identity and the correctly sized fi
     handle.inputs.push(reply(0x13, Buffer.from(id)));
     await transport.request(requestCommand(0x13), () => true);
     const before = handle.outputs.length;
-    await assert.rejects(transport.request(valid, isAck), /unsupported/i);
+    for (const packet of [valid, requestCommand(0x32, [4, 44, 1, 20, 36]), requestCommand(0x4c, [4, 1])]) {
+      await assert.rejects(transport.request(packet, isAck), /unsupported/i);
+    }
     assert.equal(handle.outputs.length, before);
   }
   for (const id of ['FIR408 V0113P', 'DSP408 V0104 ']) {
@@ -416,6 +426,11 @@ test('processing writes require an exact USB identity and the correctly sized fi
     await transport.request(requestCommand(0x13), () => true);
     assert.equal(transport.usbGainWritable, id === firIdentity);
     const before = handle.outputs.length;
+    if (id !== firIdentity) {
+      for (const packet of [requestCommand(0x31, [11, 44, 1, 20, 36]), requestCommand(0x4c, [11, 1])]) {
+        await assert.rejects(transport.request(packet, isAck), /unsupported/i);
+      }
+    }
     for (const bytes of [
       [0x33, 3, 8, 120, 0, 170, 0, 21, 0, 1], [0x33, 11, 8, 255, 0, 170, 0, 21, 0, 1],
       [0x33, 11, 8, 120, 0, 170, 0, 21, 0, 2], [0x3e, 3, 1, 0, 1, 0, 9, 0, 20, 0],

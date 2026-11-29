@@ -86,3 +86,65 @@ test('FIR408 HID gain verifies each independent input and output against its add
   assert.equal(writes(), 14);
   assert.equal(controller.getSnapshot().phase, 'error');
 });
+
+test('FIR408 USB verifies both crossover passes, retained Q and the signal path on each independent output', async t => {
+  const peer = usbProcessingPeer('FIR408 V0113P');
+  const controller = new DesktopController(async () => peer.open());
+  t.after(() => controller.disconnect());
+  const ready = await controller.connect({ transport: 'usb', devicePath: '/dev/hidraw9' });
+  assert.ok(ready.channels.slice(4).every(channel => channel.crossover?.hp.writable && channel.crossover.lp.writable));
+  const writes = () => peer.requests.filter(p => [0x31, 0x32, 0x4c].includes(p[3])).map(p => [...p.subarray(3)]);
+  for (let index = 4; index < 12; index++) {
+    const hp = await controller.setCrossover(index, 'hp', 20160, 'lr48', 'aa00c8000a140c1d');
+    assert.equal(hp.status, 'verified');
+    assert.equal(hp.companionUnchanged, true);
+    const pair = hp.snapshot.channels[index].crossover!;
+    assert.equal(pair.revision, '2c01c80014140c1d');
+    const lp = await controller.setCrossover(index, 'lp', 1000, 'bs24', pair.revision);
+    assert.equal(lp.status, 'verified');
+    assert.equal(lp.snapshot.channels[index].crossover?.revision, '2c01aa0014090c1d');
+    assert.equal((await controller.setFirMode(index, 'fir', 'iir')).snapshot.channels[index].firMode, 'fir');
+    assert.equal((await controller.setFirMode(index, 'iir', 'fir')).snapshot.channels[index].firMode, 'iir');
+    assert.deepEqual(writes().slice(-4), [[0x32, index, 44, 1, 20, 12], [0x31, index, 170, 0, 9, 29],
+      [0x4c, index, 1], [0x4c, index, 0]]);
+  }
+  peer.image[586] = 1;
+  assert.equal((await controller.setFirMode(4, 'fir', 'iir')).status, 'stale');
+  const changed = await controller.setCrossover(4, 'hp', 1000, 'lr24', 'aa00c8000a140c1d');
+  assert.equal(changed.status, 'stale');
+  peer.image.writeUInt16LE(3, peer.links[4]);
+  peer.image.writeUInt16LE(0, peer.links[5]);
+  await assert.rejects(controller.setFirMode(4, 'iir', 'fir'), /link/i);
+  await assert.rejects(controller.setCrossover(4, 'hp', 1000, 'lr24', '2c01aa0014090c1d'), /link/i);
+  assert.equal(writes().length, 32);
+  peer.image.writeUInt16LE(1, peer.links[4]);
+  peer.image.writeUInt16LE(2, peer.links[5]);
+  peer.changeAfterWrite = () => peer.image.writeUInt16LE(0, peer.links[4]);
+  await assert.rejects(controller.setFirMode(4, 'iir', 'fir'), /read back|link|verif/i);
+  assert.equal(controller.getSnapshot().phase, 'error');
+});
+
+
+test('USB FIR activation includes linked input and output tap costs and permits exactly 4096 active taps', async t => {
+  const peer = usbProcessingPeer('FIR408 V0113P');
+  const controller = new DesktopController(async () => peer.open());
+  t.after(() => controller.disconnect());
+  peer.image.writeUInt16LE(1024, 142);
+  peer.image.writeUInt16LE(3, peer.links[0]);
+  peer.image.writeUInt16LE(0, peer.links[1]);
+  peer.image[586] = 1;
+  peer.image[596] = 1;
+  peer.image.writeUInt16LE(24, 602); // 1024 generated taps on Out1
+  peer.image[1352] = 4;
+  peer.image.writeUInt16LE(1024, 1358); // 1024 external taps on Out8
+  await controller.connect({ transport: 'usb', devicePath: '/dev/hidraw9' });
+  peer.image.writeUInt16LE(1, 418); // InC adds one tap after connection
+  const writes = () => peer.requests.filter(packet => packet[3] === 0x4c).length;
+  await assert.rejects(controller.setFirMode(11, 'fir', 'iir'), /4096 FIR taps/i);
+  assert.equal(writes(), 0);
+  peer.image.writeUInt16LE(1, 420); // bypass InC
+  assert.equal((await controller.setFirMode(11, 'fir', 'iir')).status, 'verified');
+  peer.image.writeUInt16LE(0, 420);
+  assert.equal((await controller.setFirMode(11, 'iir', 'fir')).status, 'verified');
+  assert.equal(writes(), 2);
+});
