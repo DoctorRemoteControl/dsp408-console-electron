@@ -117,6 +117,20 @@ test('rejects a stale review and refuses mismatched recovery intent without any 
   assert.deepEqual(linkTraffic(requests), []);
 });
 
+test('a changed follower name or routing record blocks interrupted group recovery', async t => {
+  const { controller, target, data, state, requests } = await rig(t, 'DSP408 V0104');
+  await controller.connect(target);
+  const plan = await controller.planChannelLinkEdit('create', [4, 11]);
+  state.changeAfterRow = () => reply(1, [0]);
+  await assert.rejects(controller.applyChannelLinkEdit(plan, false), /saved plan/i);
+  state.changeAfterRow = undefined;
+  data[1312] ^= 1;
+  await controller.connect(target, [plan]);
+  requests.length = 0;
+  await assert.rejects(controller.applyChannelLinkEdit(plan, true), /settings or preset changed/i);
+  assert.deepEqual(linkTraffic(requests), []);
+});
+
 test('explicit recovery after an applied row with lost ACK does not repeat that row or complete on reconnect', async t => {
   const { controller, target, state, requests } = await rig(t, 'DSP408 V0104');
   await controller.connect(target);

@@ -100,12 +100,12 @@ export function linkRecoverySignature(edit: LinkEdit, firmware: Firmware, bytes:
   if (edit.operation === 'create') {
     const fir = firmware === FIR408_V0115P;
     const mini = isMiniFirmware(firmware);
-    const compact = isCompactClassicFirmware(firmware);
     const mute = addresses.at(-1)! + 2;
     for (const row of edit.rows.slice(1)) {
       const channel = meterChannelIndexes(firmware)[row.selector];
       const input = channel < FIRST_OUTPUT;
-      const size = mini ? (input ? 12 : 62) : input ? (fir ? 136 : 138) : (fir ? 106 : compact ? 98 : 102);
+      // Native copy stores start after the channel name and output routing words.
+      const size = mini ? (input ? 14 : 62) : fir ? (input ? 128 : 88) : (input ? 130 : 84);
       const end = addresses[row.selector];
       stable.fill(0, end - size, end);
       stable[mute + (input ? 0 : 2)] &= ~memberBit(channel);
