@@ -208,3 +208,24 @@ test("Mini USB readback offers four physical outputs, seven EQ bands and a read-
     await assert.rejects(host.request(operation, { method: "POST", body: {} }), { httpStatus: 403 });
   }
 });
+
+test("direct USB processing capabilities follow the native identity check, channel bank and link state", async () => {
+  const state = {
+    firmware: "FIR408 V0113P", phase: "connected", transport: "usb",
+    channels: ["InA", "InB", "InC", "InD", "Out1", "Out2", "Out3", "Out4", "Out5", "Out6", "Out7", "Out8"]
+      .map((name, index) => ({ index, name, linkGroup: { owner: index, members: [index] } }))
+  };
+  const host = createHost({ getSnapshot: () => state }, storage(), storage());
+  assert.deepEqual((await host.describe()).writes, []);
+  state.usbProcessingWritable = true;
+  state.channels[0].linkGroup = state.channels[1].linkGroup = { owner: 0, members: [0, 1] };
+  state.channels[7].linkGroup = null;
+  const profile = await host.describe();
+  assert.deepEqual(profile.writes.sort(), ["gate", "input-compressor", "limiter", "peq"]);
+  assert.deepEqual(profile.writeChannels["--set-input-compressor"], ["InC", "InD"]);
+  assert.deepEqual(profile.writeChannels["--set-gate"], ["InC", "InD"]);
+  assert.equal(profile.writeChannels["--set-peq"].includes("Out4"), false);
+  assert.equal(profile.writeChannels["--set-limiter"].includes("Out4"), false);
+  state.firmware = "DSP408 V0104P";
+  assert.deepEqual((await host.describe()).writes, []);
+});

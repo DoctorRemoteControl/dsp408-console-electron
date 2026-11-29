@@ -1,0 +1,79 @@
+// Run with playwright-core on NODE_PATH after npm run build. Only the HID handle is simulated.
+const assert = require("node:assert/strict");
+const { join } = require("node:path");
+const root = join(__dirname, "..");
+
+if (process.versions.electron) {
+  const { app } = require("electron");
+  const hid = require("../dist/src/usb-transport.js");
+  const { usbProcessingPeer } = require("../dist/test/usb-processing-fixture.js");
+  const devices = ["FIR408 V0113P", "DSP408 V0104"].map((name, i) => ({
+    name, path: "/dev/hidraw" + (8 + i), accessible: true, peer: usbProcessingPeer(name)
+  }));
+  hid.listUsbDevices = async () => devices.map(({ name, path, accessible }) => ({ name, path, accessible }));
+  hid.UsbTransport.connect = async path => devices.find(device => device.path === path).peer.open();
+  global.getFixtureWrites = name => devices.find(device => device.name === name).peer.requests
+    .filter(packet => [0x30, 0x33, 0x3e, 0x3f].includes(packet[3])).map(packet => packet.subarray(3).toString("hex"));
+  app.setAppPath(root);
+  require("../dist/src/main.js");
+} else {
+  exercise().catch(error => { console.error(error); process.exitCode = 1; });
+}
+
+async function exercise() {
+  const { mkdtemp, rm } = require("node:fs/promises");
+  const { tmpdir } = require("node:os");
+  const { _electron } = require("playwright-core");
+  const profile = await mkdtemp(join(tmpdir(), "dsp408-usb-window-"));
+  const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
+  let app;
+  try {
+    app = await _electron.launch({ executablePath: require("electron"), args: [__filename, "--user-data-dir=" + profile], env });
+    const page = await app.firstWindow();
+    page.setDefaultTimeout(6000);
+    await page.addInitScript(() => { window.confirm = () => true; });
+    const errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    const channel = page.locator("#channel-select");
+    const tools = page.getByRole("navigation", { name: "Channel processing" });
+    async function editDynamics(shortcut, op, label, value) {
+      await tools.getByRole("button", { name: shortcut, exact: true }).click();
+      const form = page.locator('form[data-op="' + op + '"]');
+      await form.getByLabel(label, { exact: true }).fill(value);
+      await form.getByRole("button", { name: "Apply", exact: true }).click();
+      await form.getByText("Change confirmed", { exact: true }).waitFor();
+    }
+    for (const [i, name] of ["FIR408 V0113P", "DSP408 V0104"].entries()) {
+      const form = page.locator("#host-connection form");
+      await form.getByLabel("Connection type").selectOption("usb");
+      await form.getByLabel("Device", { exact: true }).selectOption({ label: name });
+      await page.locator("#host-connect").click();
+      await page.locator("#nav-channel").click();
+      await channel.selectOption("Out8");
+      await editDynamics("Limiter", "limiter", "Knee (dB)", "3");
+      await tools.getByRole("button", { name: "Open EQ editor" }).click();
+      const eq = page.locator(".eq-editor");
+      await eq.getByRole("group", { name: "EQ bands" }).getByRole("button", { name: "Band 9", exact: true }).click();
+      await eq.getByLabel("Gain (dB)", { exact: true }).fill("2");
+      await eq.getByRole("button", { name: "Apply", exact: true }).click();
+      await eq.getByText("Change confirmed", { exact: true }).waitFor();
+      await eq.locator("[data-icon=close]").click();
+      if (i === 0) await channel.selectOption("InD");
+      await editDynamics("Compressor", i === 0 ? "input-compressor" : "output-compressor", "Threshold (dB)", "-6");
+      await channel.selectOption("InD");
+      await editDynamics("Gate", "gate", "Attack (ms)", "101");
+      assert.deepEqual(await app.evaluate((_electron, id) => global.getFixtureWrites(id), name), [
+        i === 0 ? "3f0b0f00090063000300b400" : "3f0b090063000300b400", "330b088c00aa00150000",
+        i === 0 ? "30030f00090063000400a800aa00a609" : "300b0f00090063000400a800", "3e03640009000900b400"
+      ]);
+      await page.locator("#host-connection summary").click();
+      await page.locator("#host-disconnect").click();
+    }
+    assert.deepEqual(errors, []);
+    console.log("Both USB fixture windows confirmed EQ, gate, limiter and compressor changes in addressed readback.");
+  } finally {
+    await app?.close();
+    await rm(profile, { recursive: true, force: true });
+  }
+}

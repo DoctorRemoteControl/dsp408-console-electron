@@ -6,7 +6,7 @@ import {
   masksAfter, restoreLinkPlan, sameMasks, supportsChannelLinkEditing, verifyLinkFirBudget,
 } from './channel-link-edit.js';
 import {
-  BLOCK_SIZE, canWriteFirGenerator, CHANNEL_LABEL_SIZE, channelLinkBlocks, channelNameBlocks, channelNameWrite,
+  BLOCK_SIZE, canWriteFirGenerator, CHANNEL_LABEL_SIZE, channelLinkAddresses, channelLinkBlocks, channelNameBlocks, channelNameWrite,
   classicMeterBlocks, decodeMiniMeters, meterChannelIndexes, MINI_METER_BLOCKS, compressorBlocks, compressorChannels,
   compressorRecordSize, compressorWrite, configurationBlockCount,
   crossoverBlocks, crossoverLinkAddresses, crossoverRecordSize, crossoverWrite, decodeActivePresetName,
@@ -96,7 +96,7 @@ type TestToneWriteSession = LanSession & { firmware: Exclude<TestToneFirmware, t
 
 type UsbOpener = (path: string, signal: AbortSignal) => Promise<DspTransport>;
 
-const USB_WRITE_SCOPE = 'USB supports only Out8 gain on FIR408 V0113P.';
+const USB_WRITE_SCOPE = 'For gain and mute, USB supports only Out8 gain on FIR408 V0113P.';
 const CHANGE_MISMATCH = 'The readback differs. The display shows the value returned by the DSP.';
 
 function emptyChannel(name: string, index: number): ChannelState {
@@ -138,7 +138,8 @@ function permitsWrite(session: ReadySession, index: number, parameter: 'gain' | 
     (session.transport.usbOut8GainAuthorized === true && index === 11 && parameter === 'gain');
 }
 
-function permitsDynamicsWrite(session: ReadySession): boolean {
+function permitsDynamicsWrite(session: ReadySession, index: number): boolean {
+  if (session.kind === 'usb') return !!session.transport.usbProcessingWritable && session.linkGroups?.[index]?.members.length === 1;
   return session.kind === 'tcp' && session.firmware !== DSP408_V0104P;
 }
 
@@ -670,13 +671,13 @@ export class DesktopController {
         const record = readLimiterRecord(session.firmware, index, data);
         const revision = isCompactClassicFirmware(session.firmware)
           ? readCompactOutputDynamicsRecord(session.firmware, index, data) : record;
-        return decodeLimiterRecord(session.firmware, index, record, permitsDynamicsWrite(session), revision);
+        return decodeLimiterRecord(session.firmware, index, record, permitsDynamicsWrite(session, index), revision);
       });
     });
   }
 
   async setLimiter(index: number, values: LimiterValues, expectedRevision: string): Promise<LimiterEditResult> {
-    const session = this.lanSession(true, 'dynamics');
+    const session = this.processingSession('dynamics');
     const blocks = limiterBlocks(session.firmware, index);
     const compact = isCompactClassicFirmware(session.firmware);
     checkDynamicsRevision(expectedRevision, compact ? COMPACT_OUTPUT_DYNAMICS_SIZE : limiterRecordSize(session.firmware), 'limiter');
@@ -700,7 +701,7 @@ export class DesktopController {
       if (before.toString('hex') !== expectedRevision) return { status: 'stale', limiter: observed };
       if (!observed?.writable) throw new Error('The stored output limiter is unavailable or read-only.');
 
-      const actual = await this.writeAndReadBack(session, payload, readCurrent);
+      const actual = await this.writeProcessingAndReadBack(session, index, payload, readCurrent);
       return {
         status: actual.equals(target) ? 'verified' : 'mismatch',
         limiter: decodeLimiterRecord(session.firmware, index, actual, true),
@@ -714,12 +715,12 @@ export class DesktopController {
     return this.enqueue(session, async () => {
       const data = await this.readStoredConfiguration(session, 'input gates', () => this.readConfigurationBlocks(session, blocks));
       return gateChannels(session.firmware).map(index =>
-        decodeGateRecord(index, readGateRecord(session.firmware, index, data), permitsDynamicsWrite(session)));
+        decodeGateRecord(index, readGateRecord(session.firmware, index, data), permitsDynamicsWrite(session, index)));
     });
   }
 
   async setGate(index: number, values: GateValues, expectedRevision: string): Promise<GateEditResult> {
-    const session = this.lanSession(true, 'dynamics');
+    const session = this.processingSession('dynamics');
     const blocks = gateBlocks(session.firmware, index);
     checkDynamicsRevision(expectedRevision, GATE_RECORD_SIZE, 'gate');
     const target = encodeGateRecord(values);
@@ -741,7 +742,7 @@ export class DesktopController {
       if (before.toString('hex') !== expectedRevision) return { status: 'stale', gate: observed };
       if (!observed) throw new Error('The stored input gate is unavailable.');
 
-      const actual = await this.writeAndReadBack(session, payload, readCurrent);
+      const actual = await this.writeProcessingAndReadBack(session, index, payload, readCurrent);
       return {
         status: actual.equals(target) ? 'verified' : 'mismatch',
         gate: decodeGateRecord(index, actual, true),
@@ -759,13 +760,13 @@ export class DesktopController {
         const record = readCompressorRecord(session.firmware, index, data);
         const revision = isCompactClassicFirmware(session.firmware)
           ? readCompactOutputDynamicsRecord(session.firmware, index, data) : record;
-        return decodeCompressorRecord(session.firmware, index, record, permitsDynamicsWrite(session), revision);
+        return decodeCompressorRecord(session.firmware, index, record, permitsDynamicsWrite(session, index), revision);
       });
     });
   }
 
   async setCompressor(index: number, values: CompressorValues, expectedRevision: string): Promise<CompressorEditResult> {
-    const session = this.lanSession(true, 'dynamics');
+    const session = this.processingSession('dynamics');
     const blocks = compressorBlocks(session.firmware, [index]);
     const compact = isCompactClassicFirmware(session.firmware);
     checkDynamicsRevision(expectedRevision, compact ? COMPACT_OUTPUT_DYNAMICS_SIZE : compressorRecordSize(session.firmware), 'compressor');
@@ -789,7 +790,7 @@ export class DesktopController {
       if (!observed?.writable) throw new Error('The stored compressor is unavailable or read-only.');
 
       const { payload, expected } = compressorWrite(index, before, target, frequencyHz === observed.frequencyHz);
-      const actual = await this.writeAndReadBack(session, payload, readCurrent);
+      const actual = await this.writeProcessingAndReadBack(session, index, payload, readCurrent);
       return {
         status: actual.equals(expected) ? 'verified' : 'mismatch',
         compressor: decodeCompressorRecord(session.firmware, index, actual, true),
@@ -828,7 +829,7 @@ export class DesktopController {
   }
 
   async setPeq(index: number, band: number, values: PeqValues, expectedRevision: string): Promise<PeqEditResult> {
-    const session = this.lanSession(true, 'peq');
+    const session = this.processingSession('peq');
     const firmware = session.firmware;
     const compact = supportsCompactPeq(firmware);
     if (!Number.isInteger(band)) throw new RangeError('Invalid PEQ band.');
@@ -874,7 +875,7 @@ export class DesktopController {
         }
         return { status: 'verified', band: decodePeqRecord(band, actual.record) };
       }
-      const actual = await this.writeAndReadBack(session, change.payload, readCurrent);
+      const actual = await this.writeProcessingAndReadBack(session, index, change.payload, readCurrent);
       return { status: actual.record.equals(change.expected) ? 'verified' : 'mismatch', band: decodePeqRecord(band, actual.record) };
     });
   }
@@ -1330,7 +1331,7 @@ export class DesktopController {
   }
 
   private async applyCompactDynamics<T extends { writable: boolean }>(
-    session: LanSession, parameter: DynamicsParameter, index: number, command: number,
+    session: ReadySession, parameter: DynamicsParameter, index: number, command: number,
     target: Buffer, revision: string, recordBlocks: readonly number[], offset: number,
     decode: (record: Buffer, revision: Buffer) => T | null,
   ): Promise<{ status: 'stale' | 'verified'; record: T | null }> {
@@ -1413,7 +1414,7 @@ export class DesktopController {
 
   private async readStoredConfiguration<T>(
     session: ReadySession,
-    parameter: 'PEQ' | 'routing matrix' | 'preset directory' | 'output limiters' | 'input gates' | 'compressors'
+    parameter: 'PEQ' | 'channel links' | 'routing matrix' | 'preset directory' | 'output limiters' | 'input gates' | 'compressors'
       | 'channel name' | 'FIR/IIR mode' | 'FIR generator settings' | 'FIR coefficients' | 'test tone' | 'Mini settings',
     read: () => Promise<T>,
   ): Promise<T> {
@@ -1426,6 +1427,21 @@ export class DesktopController {
       this.fail(session, text);
       throw new Error(text, { cause: error });
     }
+  }
+
+  private async writeProcessingAndReadBack<T>(session: ReadySession, index: number, payload: Buffer, read: () => Promise<T>): Promise<T> {
+    if (session.kind !== 'usb') return this.writeAndReadBack(session, payload, read);
+    const addresses = channelLinkAddresses(session.firmware, index);
+    const blocks = [...new Set(addresses.map(address => Math.floor(address / BLOCK_SIZE)))];
+    const readLinks = async () => readLinkWords(addresses, await this.readConfigurationBlocks(session, blocks));
+    const before = await this.readStoredConfiguration(session, 'channel links', readLinks);
+    if (!isUnlinkedChannel(before, index)) throw new Error('Linked channels or invalid link settings prevent this edit.');
+    return this.writeAndReadBack(session, payload, async () => {
+      const actual = await read();
+      const after = await readLinks();
+      if (after.some((word, i) => word !== before[i])) throw new Error('Channel link settings changed during the edit.');
+      return actual;
+    });
   }
 
   private async writeAndReadBack<T>(
@@ -1517,6 +1533,7 @@ export class DesktopController {
       activePreset: session.activePreset,
       testTone: session.testTone,
       transport: session.kind,
+      ...(session.transport.usbProcessingWritable ? { usbProcessingWritable: true } : {}),
       ...(session.linkEditEndpoint && supportsChannelLinkEditing(session.firmware, session.kind)
         ? { linkEditEndpoint: session.linkEditEndpoint, linkRecoveryAvailable: Boolean(session.linkRecovery) } : {}),
       ...(session.miniInput ? { miniInput: session.miniInput } : {}),
@@ -1587,6 +1604,14 @@ export class DesktopController {
     if (forWrite && session.presetChange) throw new Error(`Wait for the preset ${session.presetChange} before changing settings.`);
     if (forWrite && session.awaitingFreshMeters) throw new Error('Wait for a fresh meter sample before changing settings.');
     return session as ReadySession;
+  }
+
+  private processingSession(operation: 'dynamics' | 'peq'): ReadySession {
+    const session = this.readySession(true, operation);
+    if (session.kind === 'usb' && !session.transport.usbProcessingWritable) {
+      throw new Error('Processing is read-only on this USB connection.');
+    }
+    return session;
   }
 
   private lanSession(forWrite = true, compact?: CompactControl): LanSession {

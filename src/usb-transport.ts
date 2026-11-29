@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import fs from 'node:fs/promises';
 import { dirname } from 'node:path';
-import { encodeFrame, FrameDecoder, isAck, isMiniFirmware, isReply } from './protocol.js';
+import { compressorChannels, decodeCompressorRecord, decodeGateRecord, decodeLimiterRecord, decodePeqRecord,
+  encodeFrame, FrameDecoder, isAck, isMiniFirmware, isReply, peqBandCount } from './protocol.js';
 import type { DspTransport, UsbDevice } from './types.js';
 import { isWindowsUsbSelector, listWindowsUsbDevices, openWindowsHid } from './windows-hid.js';
 
@@ -16,6 +17,9 @@ const OUTPUT_SIZE = REPORT_SIZE + 1;
 const READ_SLICE_MS = 25;
 const RESPONSE_TIMEOUT_MS = 1200;
 const FIR_IDENTITY = Buffer.from('FIR408 V0113P', 'ascii');
+// The original DSP408 V0104 identity includes one trailing ASCII space.
+const CLASSIC_IDENTITY = Buffer.from('DSP408 V0104 ', 'ascii');
+type ProcessingFirmware = 'DSP408 V0104' | 'FIR408 V0113P';
 const PERMISSION_ERROR = 'USB device requires read and write access.';
 const UNSUPPORTED_DEVICE = 'Select a supported DSP USB device.';
 
@@ -127,7 +131,8 @@ function decodeReport(report: Buffer): Buffer | undefined {
   return new FrameDecoder().push(report.subarray(0, frameLength))[0];
 }
 
-function validateRequest(command: Buffer, miniConfirmed: boolean, miniLinks: boolean): void {
+function validateRequest(command: Buffer, miniConfirmed: boolean, miniLinks: boolean,
+  processingFirmware: ProcessingFirmware | undefined): void {
   if (command.length < 4 || command[0] !== 0 || command[1] !== 1 || command[2] !== command.length - 3) {
     throw new Error('Invalid DSP USB request.');
   }
@@ -154,6 +159,24 @@ function validateRequest(command: Buffer, miniConfirmed: boolean, miniLinks: boo
     case 0x3b:
       if (miniLinks && command.length === 6 && command[4] < 8 && command[5] < 16) return;
       break;
+    case 0x30:
+      if (processingFirmware && compressorChannels(processingFirmware).includes(command[4]) &&
+          decodeCompressorRecord(processingFirmware, command[4], command.subarray(5), true)?.writable) return;
+      break;
+    case 0x33:
+      if (processingFirmware && command.length === 13 && command[4] < 12 &&
+          command[5] < peqBandCount(command[4]) && command[12] <= 1 &&
+          decodePeqRecord(command[5], command.subarray(6))) return;
+      break;
+    case 0x3e: {
+      const gate = processingFirmware && command[4] < 4 && decodeGateRecord(command[4], command.subarray(5), true);
+      if (gate && gate.releaseMs >= 10 && gate.holdMs >= 10) return;
+      break;
+    }
+    case 0x3f:
+      if (processingFirmware && command[4] >= 4 && command[4] < 12 &&
+          decodeLimiterRecord(processingFirmware, command[4], command.subarray(5), true)?.writable) return;
+      break;
     case 0x34:
       if (command.length === 7 && command[4] === 11 && command.readUInt16LE(5) <= 400) return;
       break;
@@ -168,7 +191,11 @@ function matchesReply(command: Buffer, reply: Buffer): boolean {
     case 0x12:
     case 0x3b:
       return isReply(reply, 0x01);
+    case 0x30:
+    case 0x33:
     case 0x34:
+    case 0x3e:
+    case 0x3f:
       return isAck(reply);
     default:
       return isReply(reply, command[3]);
@@ -179,6 +206,7 @@ export class UsbTransport implements DspTransport {
   private failure: { cause: unknown } | undefined;
   private pending: PendingRequest | undefined;
   private io = Promise.resolve();
+  private processingFirmware: ProcessingFirmware | undefined;
   private gainFirmwareConfirmed = false;
   private miniConfirmed = false;
   private miniLinkFirmwareConfirmed = false;
@@ -189,6 +217,7 @@ export class UsbTransport implements DspTransport {
     private readonly signal?: AbortSignal,
     private readonly gainWritesSupported = true,
     readonly usbLinkEndpoint?: string,
+    private readonly processingWritesSupported = gainWritesSupported,
   ) {
     if (signal?.aborted) this.abort();
     else signal?.addEventListener('abort', this.abort, { once: true });
@@ -250,7 +279,7 @@ export class UsbTransport implements DspTransport {
           linkEndpoint = createHash('sha256').update(JSON.stringify([dirname(sysfsPath), info.serialNumber ?? ''])).digest('hex');
         }
         signal?.throwIfAborted();
-        const transport = new UsbTransport(handle, signal, !windows, `usb:${linkEndpoint}`);
+        const transport = new UsbTransport(handle, signal, !windows, `usb:${linkEndpoint}`, true);
         transport.onClosing = closed => {
           lease.closing = true;
           void closed.then(finish);
@@ -273,6 +302,10 @@ export class UsbTransport implements DspTransport {
 
   get usbOut8GainAuthorized(): boolean {
     return this.gainFirmwareConfirmed;
+  }
+
+  get usbProcessingWritable(): boolean {
+    return this.processingFirmware !== undefined;
   }
 
   get usbMiniLinkAuthorized(): boolean {
@@ -312,7 +345,7 @@ export class UsbTransport implements DspTransport {
       throw new RangeError('Invalid DSP USB response timeout.');
     }
     const command = Buffer.from(payload);
-    validateRequest(command, this.miniConfirmed, this.usbMiniLinkAuthorized);
+    validateRequest(command, this.miniConfirmed, this.usbMiniLinkAuthorized, this.processingFirmware);
     if (command[3] === 0x34 && !this.gainFirmwareConfirmed) {
       throw new Error(this.gainWritesSupported
         ? 'USB Out8 gain requires a confirmed FIR408 V0113P identity.'
@@ -343,6 +376,7 @@ export class UsbTransport implements DspTransport {
         if (this.pending !== pending) return;
         try {
           if (command[3] === 0x10 || command[3] === 0x13) {
+            this.processingFirmware = undefined;
             this.gainFirmwareConfirmed = false;
             this.miniConfirmed = false;
             this.miniLinkFirmwareConfirmed = false;
@@ -366,6 +400,10 @@ export class UsbTransport implements DspTransport {
             const verified = command[3] === 0x13 && reply.subarray(4).equals(FIR_IDENTITY);
             if (!accepts(reply) || this.pending !== pending) continue;
             if (command[3] === 0x13) {
+              if (this.processingWritesSupported) {
+                if (verified) this.processingFirmware = 'FIR408 V0113P';
+                else if (reply.subarray(4).equals(CLASSIC_IDENTITY)) this.processingFirmware = 'DSP408 V0104';
+              }
               const name = reply.subarray(4).toString('latin1').replace(/^ +|[\x00 ]+$/g, '');
               this.miniConfirmed = isMiniFirmware(name);
               this.miniLinkFirmwareConfirmed = this.miniConfirmed && reply.subarray(4).equals(Buffer.from(name, 'ascii'));
@@ -397,6 +435,7 @@ export class UsbTransport implements DspTransport {
   private terminate(cause: unknown): void {
     if (this.failure) return;
     this.failure = { cause };
+    this.processingFirmware = undefined;
     this.gainFirmwareConfirmed = false;
     this.miniLinkFirmwareConfirmed = false;
     this.signal?.removeEventListener('abort', this.abort);

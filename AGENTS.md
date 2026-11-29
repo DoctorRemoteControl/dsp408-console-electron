@@ -1,6 +1,6 @@
 # Electron desktop console
 
-Edit shared screens, styles and translations in the private
+Edit shared screens, styles and translations in the public
 `DoctorRemoteControl/dsp408-console-ui` repository under `web/`.
 Export a committed revision into `console/` and check it using the commands
 in [README.md](README.md#maintaining-the-shared-console).

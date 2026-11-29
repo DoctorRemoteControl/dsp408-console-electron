@@ -302,17 +302,17 @@ test('USB blocks unverified writes before sending and clears the gain gate on a 
   for (const invalid of [
     requestCommand(0x31, [11, 0x2c, 1, 20]),
     requestCommand(0x32, [11, 0xaa, 0, 10, 36]),
-    requestCommand(0x33, [11, 8, 120, 0, 170, 0, 21, 0, 1]),
+    requestCommand(0x33, [11, 9, 120, 0, 170, 0, 21, 0, 1]),
     requestCommand(0x35, [11, 1]),
     requestCommand(0x36, [11, 1]),
     requestCommand(0x38, [11, 6, 0]),
     requestCommand(0x3a, [11, 9]),
     requestCommand(0x30, [11, 15, 0, 0xe6, 3, 0xb7, 0x0b, 12, 0, 20, 0]),
-    requestCommand(0x30, [3, 15, 0, 0xe6, 3, 0xb7, 0x0b, 12, 0, 20, 0, 0xaa, 0, 0xa6, 9]),
+    requestCommand(0x30, [3, 15, 0, 0xe6, 3, 0xb7, 0x0b, 12, 0, 20, 0, 0xaa, 0, 0xa6, 255]),
     requestCommand(0x3d, [11, ...Buffer.from('Mixer\x00\x00\x00')]),
-    requestCommand(0x3e, [3, 0xe6, 3, 0xb7, 0x0b, 0xe6, 3, 20, 0]),
+    requestCommand(0x3e, [4, 0xe6, 3, 0xb7, 0x0b, 0xe6, 3, 20, 0]),
     requestCommand(0x3f, [11, 9, 0, 99, 0, 4, 0, 180, 0]),
-    requestCommand(0x3f, [11, 15, 0, 9, 0, 99, 0, 4, 0, 180, 0]),
+    requestCommand(0x3f, [11, 16, 0, 9, 0, 99, 0, 4, 0, 180, 0]),
     requestCommand(0x41, [11, 3, 0x18, 1]),
     requestCommand(0x4b, [4, 3, 0, 0xaa, 0, 0xaa, 0, 0, 0]),
     requestCommand(0x4c, [11, 1]),
@@ -398,4 +398,36 @@ test('read-only USB rejects a gain report even after the exact FIR408 identity',
   assert.equal(transport.usbOut8GainAuthorized, false);
   await assert.rejects(transport.request(gain, isAck), /read-only/);
   assert.equal(handle.outputs.length, 1);
+});
+
+test('processing writes require an exact USB identity and the correctly sized firmware record on either HID backend', async () => {
+  const handle = new TestHandle();
+  // Windows permits checked processing even though its Out8 gain control is read-only.
+  const transport = new UsbTransport(handle, undefined, false, 'usb:fixture', true);
+  const valid = requestCommand(0x33, [11, 8, 120, 0, 170, 0, 21, 0, 1]);
+  for (const id of ['FIR408 V0113P ', 'DSP408 V0104', 'DSP408 V0104P', 'FIR408 V0115P', '4x4MINI V010']) {
+    handle.inputs.push(reply(0x13, Buffer.from(id)));
+    await transport.request(requestCommand(0x13), () => true);
+    const before = handle.outputs.length;
+    await assert.rejects(transport.request(valid, isAck), /unsupported/i);
+    assert.equal(handle.outputs.length, before);
+  }
+  for (const id of ['FIR408 V0113P', 'DSP408 V0104 ']) {
+    handle.inputs.push(reply(0x13, Buffer.from(id)));
+    await transport.request(requestCommand(0x13), () => true);
+    assert.equal(transport.usbOut8GainAuthorized, false);
+    const before = handle.outputs.length;
+    for (const bytes of [
+      [0x33, 3, 8, 120, 0, 170, 0, 21, 0, 1], [0x33, 11, 8, 255, 0, 170, 0, 21, 0, 1],
+      [0x33, 11, 8, 120, 0, 170, 0, 21, 0, 2], [0x3e, 3, 1, 0, 1, 0, 9, 0, 20, 0],
+      [0x3f, 3, 9, 0, 99, 0, 4, 0, 180, 0], [0x30, 4, 15, 0, 9, 0, 99, 0, 4, 0, 180, 0, 0xaa, 0, 0xa6, 9],
+    ]) await assert.rejects(transport.request(requestCommand(bytes[0], bytes.slice(1)), isAck));
+    assert.equal(handle.outputs.length, before);
+    handle.inputs.push(hidReport(ackFrame));
+    assert.deepEqual(await transport.request(valid, isAck), ack);
+    handle.inputs.push(reply(0x10, Buffer.from([0x33])));
+    await transport.request(requestCommand(0x10), () => true);
+    await assert.rejects(transport.request(valid, isAck), /unsupported/i);
+  }
+  transport.close();
 });

@@ -403,9 +403,9 @@ test('an unanswered USB meter poll closes the session on its usual deadline with
   assert.equal(requests.filter(request => request[3] === 0x40).length, 2);
 });
 
-test('USB PEQ reads only the selected channel on demand and rejects writes', async t => {
+test('Read-only USB PEQ session reads only the selected channel on demand and rejects writes', async t => {
   const configuration = new Map<number, number>([[1408, 120], [1410, 170], [1412, 21], [1459, 1]]);
-  const { controller, requests } = simulatedUsb('FIR408 V0113P', 'normal', '/dev/hidraw9', true, configuration);
+  const { controller, requests } = simulatedUsb('FIR408 V0113P', 'normal', '/dev/hidraw9', false, configuration);
   t.after(() => controller.disconnect());
   await controller.connect({ transport: 'usb', devicePath: '/dev/hidraw9' });
   assert.equal(requests.filter(request => request[3] === 0x27).length, 18);
@@ -415,7 +415,7 @@ test('USB PEQ reads only the selected channel on demand and rejects writes', asy
   assert.deepEqual(before, { index: 8, frequencyHz: 1000, gainDb: 0, q: 128 / Math.pow(1.0596, 79), filterType: 'peak', bypassed: true, revision: '7800aa00150001' });
   assert.deepEqual(requests.slice(start).map(request => [...request.subarray(3)]), [[0x27, 27], [0x27, 28], [0x27, 29]]);
   const afterRead = requests.length;
-  await assert.rejects(controller.setPeq(11, 8, { ...before, bypassed: false }, before.revision), /requires a LAN connection/);
+  await assert.rejects(controller.setPeq(11, 8, { ...before, bypassed: false }, before.revision), /read-only.*USB/);
   assert.equal(requests.length, afterRead);
 });
 
@@ -489,15 +489,15 @@ test('USB preset directory, recall and store are blocked before any traffic', as
 });
 
 for (const firmware of ['DSP408 V0104', 'FIR408 V0113P'] as const) {
-  test(`USB ${firmware} compressors read on demand and stay read-only`, async t => {
+  test(`Read-only USB ${firmware} compressors read on demand and stay read-only`, async t => {
     const fir = firmware === 'FIR408 V0113P';
     const address = fir ? 542 : 1382;
     const record = Buffer.from(fir ? '0f00e603b70b0c001400aa00d009' : '0f00e603b70b0c001400', 'hex');
     const image = new Map<number, number>(Array.from(record.entries(), ([index, byte]) => [address + index, byte]));
-    const { controller, requests } = simulatedUsb(firmware, 'normal', '/dev/hidraw9', true, image);
+    const { controller, requests } = simulatedUsb(firmware, 'normal', '/dev/hidraw9', false, image);
     t.after(() => controller.disconnect());
     const snapshot = await controller.connect({ transport: 'usb', devicePath: '/dev/hidraw9' });
-    assert.equal(snapshot.channels[11].gainWritable, fir);
+    assert.equal(snapshot.channels[11].gainWritable, false);
     assert.equal(requests.filter(request => request[3] === 0x27).length, fir ? 18 : 21);
 
     const start = requests.length;
@@ -511,19 +511,19 @@ for (const firmware of ['DSP408 V0104', 'FIR408 V0113P'] as const) {
     assert.deepEqual(requests.slice(start).map(request => [...request.subarray(3)]),
       (fir ? [2, 5, 8, 10, 11] : [13, 15, 17, 19, 21, 23, 25, 27]).map(block => [0x27, block]));
     const afterRead = requests.length;
-    await assert.rejects(controller.setCompressor(compressor.index, compressor, compressor.revision), /requires a LAN connection/);
+    await assert.rejects(controller.setCompressor(compressor.index, compressor, compressor.revision), /read-only.*USB/);
     assert.equal(requests.length, afterRead);
   });
 
-  test(`USB ${firmware} gate settings use only on-demand read blocks and cannot be written`, async t => {
+  test(`Read-only USB ${firmware} gate settings use only on-demand read blocks and cannot be written`, async t => {
     const fir = firmware === 'FIR408 V0113P';
     const address = fir ? 438 : 444;
     const record = Buffer.from('e6030400e6035b00', 'hex');
     const image = new Map<number, number>(Array.from(record.entries(), ([index, byte]) => [address + index, byte]));
-    const { controller, requests } = simulatedUsb(firmware, 'normal', '/dev/hidraw9', true, image);
+    const { controller, requests } = simulatedUsb(firmware, 'normal', '/dev/hidraw9', false, image);
     t.after(() => controller.disconnect());
     const snapshot = await controller.connect({ transport: 'usb', devicePath: '/dev/hidraw9' });
-    assert.equal(snapshot.channels[11].gainWritable, fir);
+    assert.equal(snapshot.channels[11].gainWritable, false);
     assert.equal(requests.filter(request => request[3] === 0x27).length, fir ? 18 : 21);
 
     const start = requests.length;
@@ -536,16 +536,16 @@ for (const firmware of ['DSP408 V0104', 'FIR408 V0113P'] as const) {
     assert.deepEqual(requests.slice(start).map(request => [...request.subarray(3)]),
       (fir ? [0, 3, 6, 8] : [0, 3, 6, 8, 9]).map(block => [0x27, block]));
     const afterRead = requests.length;
-    await assert.rejects(controller.setGate(3, { ...gate, releaseMs: 10 }, gate.revision), /requires a LAN connection/);
+    await assert.rejects(controller.setGate(3, { ...gate, releaseMs: 10 }, gate.revision), /read-only.*USB/);
     assert.equal(requests.length, afterRead);
   });
 
-  test(`USB ${firmware} limiter settings read on demand and stay read-only`, async t => {
+  test(`Read-only USB ${firmware} limiter settings read on demand and stay read-only`, async t => {
     const fir = firmware === 'FIR408 V0113P';
     const startAddress = fir ? 1198 : 1184;
     const record = Buffer.from(fir ? '0002090063000401b400' : '090063000401b400', 'hex');
     const image = new Map<number, number>(Array.from(record.entries(), ([index, byte]) => [startAddress + index, byte]));
-    const { controller, requests } = simulatedUsb(firmware, 'normal', '/dev/hidraw9', true, image);
+    const { controller, requests } = simulatedUsb(firmware, 'normal', '/dev/hidraw9', false, image);
     t.after(() => controller.disconnect());
     await controller.connect({ transport: 'usb', devicePath: '/dev/hidraw9' });
     assert.equal(requests.filter(request => request[3] === 0x27).length, fir ? 18 : 21);
@@ -558,7 +558,7 @@ for (const firmware of ['DSP408 V0104', 'FIR408 V0113P'] as const) {
     assert.deepEqual(requests.slice(start).map(request => [...request.subarray(3)]),
       (fir ? [13, 15, 17, 19, 21, 23, 24, 26, 28] : [13, 15, 17, 19, 21, 23, 25, 27]).map(block => [0x27, block]));
     const afterRead = requests.length;
-    await assert.rejects(controller.setLimiter(9, { ...limiter, ratio: fir ? 15 : null, kneeDb: 5 }, limiter.revision), /requires a LAN connection/);
+    await assert.rejects(controller.setLimiter(9, { ...limiter, ratio: fir ? 15 : null, kneeDb: 5 }, limiter.revision), /read-only.*USB/);
     assert.equal(requests.length, afterRead);
   });
 }

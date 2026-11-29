@@ -40,6 +40,7 @@ export interface UsbDevice {
 }
 
 export interface DspTransport {
+  readonly usbProcessingWritable?: boolean;
   readonly usbOut8GainAuthorized?: boolean;
   readonly usbMiniLinkAuthorized?: boolean;
   readonly usbLinkEndpoint?: string;
@@ -275,6 +276,7 @@ export interface Snapshot {
   testTone: TestToneState | null;
   transport: TransportKind | null;
   channels: readonly ChannelState[];
+  usbProcessingWritable?: boolean;
   miniInput?: MiniInputFlags;
   message: string | null;
   awaitingFreshMeters: boolean;

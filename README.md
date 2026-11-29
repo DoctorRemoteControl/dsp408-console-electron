@@ -41,8 +41,8 @@ offline, disconnect and choose **Simulator** in **Device connection**.
 
 | Firmware | Ethernet | Linux USB HID | Windows x64 USB HID |
 | --- | --- | --- | --- |
-| DSP408 V0104 | Live meters, settings and preset reads, supported settings edits, channel link edits and preset recall/store | Live meters and read-only settings, including crossovers, channel links and test tone | Same reads as Linux |
-| FIR408 V0113P | Live meters, read-only channel links, supported settings edits and preset recall/store | Live meters, settings reads including channel links and output crossovers, and Out8 gain edits | Same reads as Linux |
+| DSP408 V0104 | Live meters, settings and preset reads, supported settings edits, channel link edits and preset recall/store | Live meters, checked EQ, input gate, output compressor and limiter edits, plus crossover, link and test-tone readback | Same USB controls as Linux |
+| FIR408 V0113P | Live meters, read-only channel links, supported settings edits and preset recall/store | Live meters, checked EQ, input gate, input compressor, output limiter and Out8 gain edits, plus channel link and output crossover readback | Same EQ and dynamics edits and settings reads |
 | FIR408 V0115P | Live meters and channel link edits | Live meters and read-only channel links | Same reads as Linux |
 | DSP204 and DSP206 V0104 / V0104P | Live meters and channel link, gain, mute, delay, crossover, PEQ, routing, dynamics and test tone edits | Live meters and read-only crossovers and channel links | Same reads as Linux |
 | DSP408 V0104P | Live meters, channel link edits and read-only crossovers, dynamics and test tone | Live meters and read-only crossovers, channel links, dynamics and test tone | Same reads as Linux |
@@ -232,7 +232,8 @@ when that index is 0 through 36.
 The **Parametric EQ** view reads the selected channel on demand over Ethernet
 or USB. Inputs provide eight bands and outputs provide nine. Ethernet lets
 you set frequency (19.686266 to 20160 Hz), gain (−12 to +12 dB), Q (0.4 to 128),
-filter type and individual band bypass. USB shows these values read-only.
+filter type and individual band bypass. Direct USB offers these edits on independent
+channels of DSP408 V0104 and FIR408 V0113P.
 The editor reloads a band before writing, shows any intervening changes for
 review, and verifies the DSP acknowledgment, stored band fields and its own
 bypass bit after each write.
@@ -253,14 +254,15 @@ InA through InD on demand over Ethernet or USB. It supports DSP408 V0104
 and FIR408 V0113P. Ethernet edits check the complete current record and
 verify the matching readback after the ACK. Threshold rounds to the nearest
 0.5 dB. Previously stored release and hold times below 10 ms remain visible.
-Set both times to at least 10 ms to apply an edit. USB is read-only.
+Set both times to at least 10 ms to apply an edit. Direct USB also supports
+these edits on independent inputs of both firmware profiles.
 
 On DSP408 V0104, select an output (Out1–Out8) for the compressor. On
 FIR408 V0113P, select an input (InA–InD). The app reads
 threshold, ratio, attack, release and knee on demand. FIR408 also reports
 frequency and type. Ethernet edits check and verify the complete record,
-including the internal FIR408 context byte, which the app preserves. USB
-is read-only.
+including the internal FIR408 context byte, which the app preserves. Direct USB
+uses the same checked record on independent channels.
 
 The **Limiter** control reads the selected output on demand over Ethernet
 or USB. Edit threshold (−90 to +20 dB), attack (1 to 999 ms), release (10 to
@@ -269,8 +271,8 @@ half-decibel and timing uses whole milliseconds. The DSP408 V0104 truncates
 knee to a whole decibel. The FIR408 V0113P uses a whole-decibel knee and adds
 a ratio selector (0 to 15). Larger stored ratio or knee values remain
 visible and read-only. An edit checks the current raw record before sending
-and requires the DSP acknowledgment and full matching readback. USB displays
-the limiter settings read-only.
+and requires the DSP acknowledgment and full matching readback. Direct USB
+supports these edits on independent outputs of both firmware profiles.
 
 ### Startup and metering
 
@@ -287,6 +289,22 @@ pauses editing while the request is still pending. A reply that arrives
 within the additional 1.2-second grace period is discarded after validation.
 A fresh request then supplies the visible levels. The connection closes
 if either response fails. Startup and USB retain their normal meter deadline.
+
+## EQ and dynamics over direct USB
+
+Select **USB** in **Device connection**, connect, then open **Channel** and
+select the input or output to edit. **Open EQ editor** opens the band controls.
+The **Gate**, **Compressor** and **Limiter** buttons take you to that channel’s
+controls. Edit a value and select **Apply**. On DSP408 V0104 the compressor
+belongs to each output. On FIR408 V0113P it belongs to each input. Both have
+input gates and output limiters.
+
+On Linux and Windows x64, the USB transport checks the firmware identity and
+command layout. The controller rereads the settings displayed for review and
+the link bank before sending. It waits for the DSP acknowledgment, rereads the
+stored record and checks the bank again. A linked channel, an unknown group or
+an unsupported firmware keeps the corresponding edit unavailable. For DSP204,
+DSP206 and other firmware versions, see the profile table above.
 
 ## Linux USB
 
@@ -376,7 +394,7 @@ The Windows package can be cross-built on Linux.
 
 ## Maintaining the shared console
 
-For shared screens, styles, icons and translations, edit `web/` in the private
+For shared screens, styles, icons and translations, edit `web/` in the public
 `DoctorRemoteControl/dsp408-console-ui` repository. Commit the changes there
 first. From the Electron project, export the chosen commit and check the result.
 The generated files and their manifest belong in `console/`. The two
@@ -402,8 +420,16 @@ npm test
 env -u ELECTRON_RUN_AS_NODE xvfb-run -a npx electron test/renderer-mini-simulation.cjs
 # With playwright-core on NODE_PATH, exercise the normal or packaged window.
 xvfb-run -a node test/shared-window.cjs
+xvfb-run -a node test/usb-processing-window.cjs
 xvfb-run -a node test/shared-window.cjs "$PWD/release/DSP408-Controller-linux-x64/DSP408-Controller"
 ```
+
+The USB processing window sends edits from the shared controls through real IPC
+and the native controller into simulated 64-byte HID reports. The original
+DSP408 V0104 firmware dispatcher also acknowledged the four tested commands
+and returned the changed EQ band, gate, compressor and limiter records in
+addressed configuration blocks. HID processing writes on physical DSP408
+V0104 and FIR408 V0113P units remain untested.
 
 The tests cover reference frames, firmware-specific decoding, simulated
 sessions over TCP and USB HID, and FIR coefficient export. Gain and mute

@@ -144,6 +144,10 @@ function describeDevice(state) {
     const legacyP = state.firmware === "DSP408 V0104P";
     const compact = /^(DSP204|DSP206) V0104P?$/.test(state.firmware);
     const full = fir || classic || (compact && tcp);
+    const usbProcessing = state.transport === "usb" && state.usbProcessingWritable === true && (fir || classic);
+    const processingTargets = (targets) => compact || usbProcessing
+      ? targets.filter((id) => channels.find((c) => c.name === id).linkGroup?.members.length === 1)
+      : targets;
     for (const [op, prop] of [
       ["gain", "gainWritable"],
       ["mute", "muteWritable"],
@@ -166,8 +170,8 @@ function describeDevice(state) {
     if (full || mini) {
       readable("peq-json", mini ? outputs : all);
       readable("matrix-json", outputs);
+      if (full && (tcp || usbProcessing)) editable("peq", processingTargets(all));
       if (full && tcp) {
-        editable("peq", compact ? enabled((c) => c.linkGroup?.members.length === 1) : all);
         editable("route", outputs);
         editable("matrix-gain", outputs);
       }
@@ -176,14 +180,10 @@ function describeDevice(state) {
       readable("gates-json", inputs);
       if (!mini) readable("limiters-json", outputs);
       readable(fir ? "input-compressors-json" : "output-compressors-json", fir ? inputs : outputs);
-      if (full && tcp) {
-        const unlinked = (targets) =>
-          compact
-            ? targets.filter((id) => channels.find((c) => c.name === id).linkGroup?.members.length === 1)
-            : targets;
-        editable("gate", unlinked(inputs));
-        editable("limiter", unlinked(outputs));
-        editable(fir ? "input-compressor" : "output-compressor", unlinked(fir ? inputs : outputs));
+      if (full && (tcp || usbProcessing)) {
+        editable("gate", processingTargets(inputs));
+        editable("limiter", processingTargets(outputs));
+        editable(fir ? "input-compressor" : "output-compressor", processingTargets(fir ? inputs : outputs));
       }
     }
     if (fir) {
