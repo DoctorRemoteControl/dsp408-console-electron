@@ -116,3 +116,27 @@ export async function simulatedDsp(
     },
   };
 }
+
+// The first link row is written before the peer rejects its acknowledgement.
+// A reconnect can then verify the partial group and finish the follower row.
+export function interruptedCompactLinkDsp() {
+  const links = [154, 294, 394, 494, 594, 694];
+  const image = Buffer.alloc(724);
+  links.forEach((offset, i) => image.writeUInt16LE(1 << (i < 2 ? i : i - 2), offset));
+  let rejectFirst = true;
+  return simulatedDsp('DSP204 V0104', 'normal', (packet, original) => {
+    const [command, selector, mask] = packet.subarray(3);
+    if (command === 0x27) {
+      const block = image.subarray(selector * 50, selector * 50 + 50);
+      return reply(0x24, Buffer.concat([Buffer.from([selector]), block]));
+    }
+    if (command === 0x3b) {
+      image.writeUInt16LE(mask, links[selector]);
+      if (rejectFirst) {
+        rejectFirst = false;
+        return reply(1, Buffer.from([0]));
+      }
+    }
+    return original;
+  });
+}

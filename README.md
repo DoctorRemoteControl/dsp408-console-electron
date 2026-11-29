@@ -34,7 +34,7 @@ Use one active controller session per DSP.
 
 For a 4x4 Mini or Mini Pro V010, connect in **USB** mode on Linux or Windows
 x64. The meter view shows four inputs and four outputs. Use **Channel** for settings readback and **Diagnostics** for channel links and presets. To try preset recall and store
-offline, disconnect and open **Mini preset simulation**.
+offline, disconnect and choose **Simulator** in **Device connection**.
 [Mini USB settings](#mini-and-mini-pro-over-usb) · [Mini preset simulation](#mini-preset-simulation)
 
 ## Firmware support
@@ -61,8 +61,8 @@ For LIMIT, the app reads the blocks containing the compressor ratios
 and limiter thresholds at connection time. Those values gate the raw
 activity for the panel LIMIT indicator. Reading or editing the output dynamics
 records over Ethernet also refreshes these values.
-**Channel settings** shows the stored high-pass and low-pass filters and link
-groups over Ethernet and USB. On Ethernet, you can edit either pass on an unlinked
+**Crossovers** shows the stored high-pass and low-pass filters, and
+**Diagnostics** shows channel links over Ethernet and USB. On Ethernet, you can edit either pass on an unlinked
 channel. The app checks the stored pair and the link settings before writing
 and verifies them after the DSP acknowledges the change. Over Ethernet, the
 channel cards provide gain and mute, and **Channel settings** provides delay.
@@ -74,8 +74,8 @@ PEQ gain is truncated toward zero in 0.1 dB steps.
 The Ethernet routing matrix shows InA and InB and the detected model's
 physical outputs. Route and crosspoint gain changes affect the selected
 output, including when that output is linked.
-The Ethernet dynamics dialogs cover **Input gates** for InA and InB and
-**Output compressors** and **Output limiters** for each physical output.
+Under **Channel**, select InA or InB for its gate, or select a physical
+output for its compressor and limiter.
 Threshold uses 0.5 dB steps. Each edit requires an unlinked target and checks
 the full gate record or both output dynamics records and their bank's link
 words before and after the write. The compact limiter has a fixed ratio.
@@ -83,18 +83,17 @@ words before and after the write. The compact limiter has a fixed ratio.
 ### DSP408 V0104P
 
 DSP408 V0104P shows high-pass and low-pass settings and link groups for
-InA–InD and Out1–Out8 in **Channel settings**. **Input gates**, **Output compressors** and
+InA–InD and Out1–Out8 under **Crossovers** and **Diagnostics**. **Input gates**, **Output compressors** and
 **Limiters** read the stored dynamics settings on demand. Use Ethernet to
 change channel link groups. Crossovers, dynamics and test tone are read-only
 on both transports.
 
 ### Test tone
 
-Open **Test tone** to read the global source and stored sine frequency, and
-use **Refresh** to read both values again. DSP408 V0104 and V0104P support
+In **Diagnostics**, select **Read test tone** to read the global source and stored sine frequency. DSP408 V0104 and V0104P support
 reads over Ethernet and USB HID. DSP408 V0104, DSP204 and DSP206 support
 edits over Ethernet. Choose **Analog input**, **Pink noise**, **White noise**,
-or **Sine**. The 31 sine frequencies range from 20 Hz to 20 kHz. Use **Apply**
+or **Sine**. The 31 sine frequencies range from 20 Hz to 20 kHz. Use **Apply source** or **Start sine**
 to send the change. A source-only edit retains the current selector.
 **Analog input** restores the input path and resets an invalid selector to
 20 Hz. Choosing a sine frequency explicitly sets both source and selector.
@@ -107,12 +106,11 @@ The Mini and Mini Pro firmware IDs `4x4MINI V010` and `4x4MINIPRO V010`
 open a USB view with four inputs and four outputs on Linux and Windows x64.
 The view shows the shared input signal and CLIP statuses independently and
 each output's combined compressor/limiter indicator. The output indicators
-use the ratio bytes captured at connection time. Opening **Channel settings**
-or using its refresh action reads all ten configuration blocks. Select a
+use the ratio bytes captured at connection time. The USB connection reads all ten configuration blocks. Open **Channel** and select a
 channel to inspect its name, gain, mute, polarity, link group, input gate or
 output delay and compressor.
-The same view shows the 4×4 on/off routing matrix, output crossovers and
-seven PEQ bands per output with individual and global bypass. **Test tone**
+The **Routing** and **Crossovers** views show the 4×4 on/off matrix and output filters.
+The output EQ has seven bands with individual and global bypass. **Test tone**
 reads the saved input source and sine selector. **Presets** is a read-only
 directory view. It shows the active slot and live configuration name separately
 from the directory names and occupancy for U01–U30, with F00 as the factory slot.
@@ -201,8 +199,8 @@ Out8. Each edit checks and verifies the full eight-byte record. The
 generator settings are independent of the current FIR/IIR signal path.
 USB and external filters are read-only.
 
-**Export FIR coefficients** reads the first 512 reported values for InA,
-InB or Out8 on FIR408 V0113P over Ethernet. All 40 replies must pass
+In **Diagnostics**, **Save FIR file** reads the first 512 reported values for
+the selected channel (InA, InB or Out8) on FIR408 V0113P over Ethernet. All 40 replies must pass
 validation before the save dialog opens. The UTF-8 file contains one
 decimal per line with enough precision to recover the original Float32
 values. Longer filters are represented by their first 512 coefficients.
@@ -220,8 +218,7 @@ or cannot be confirmed. The app checks the complete input or output bank of link
 before writing and again after the DSP acknowledgment. FIR408 V0113P
 supports crossover editing on independent outputs.
 Delay accepts 0 to 680 ms and follows the editors' whole-step conversion at
-96 steps per millisecond. The editor prefills a six-decimal value that preserves
-the current step when applied again.
+96 steps per millisecond. The native controller verifies the stored step after each edit.
 
 Crossover frequency accepts 19.686266 to 20160 Hz. Both filter records are
 read immediately before a write. If either record changed since the editor
@@ -251,21 +248,21 @@ rounds to the nearest gain step. A write first checks the current row against
 the editor, then verifies the DSP acknowledgment and reads back the whole
 row. USB displays the matrix read-only on DSP408 V0104 and FIR408 V0113P.
 
-The **Input gates** view reads threshold, attack, release and hold for
+The **Gate** control under **Channel** reads threshold, attack, release and hold for
 InA through InD on demand over Ethernet or USB. It supports DSP408 V0104
 and FIR408 V0113P. Ethernet edits check the complete current record and
 verify the matching readback after the ACK. Threshold rounds to the nearest
 0.5 dB. Previously stored release and hold times below 10 ms remain visible.
 Set both times to at least 10 ms to apply an edit. USB is read-only.
 
-On DSP408 V0104, **Output compressors** covers Out1 through Out8. On
-FIR408 V0113P, **Input compressors** covers InA through InD. The app reads
+On DSP408 V0104, select an output (Out1–Out8) for the compressor. On
+FIR408 V0113P, select an input (InA–InD). The app reads
 threshold, ratio, attack, release and knee on demand. FIR408 also reports
 frequency and type. Ethernet edits check and verify the complete record,
 including the internal FIR408 context byte, which the app preserves. USB
 is read-only.
 
-The **Output limiters** view reads all eight outputs on demand over Ethernet
+The **Limiter** control reads the selected output on demand over Ethernet
 or USB. Edit threshold (−90 to +20 dB), attack (1 to 999 ms), release (10 to
 3000 ms), and knee (0 to 12 dB) over Ethernet. Threshold rounds to the nearest
 half-decibel and timing uses whole milliseconds. The DSP408 V0104 truncates
@@ -309,30 +306,30 @@ sudo setfacl -m "u:$(id -un):rw" /dev/hidrawN
 
 Refresh the list after changing permissions.
 
-The **Channel settings** dialog shows delay and polarity on DSP408 V0104 and
+The **Channel** view shows delay and polarity on DSP408 V0104 and
 FIR408 V0113P. USB crossover reads cover every physical channel on the DSP204,
 DSP206 and DSP408 with V0104 or V0104P firmware, and the outputs on FIR408 V0113P.
 
 ## Channel link edits
 
-In **Channel settings**, open **Change link group** on DSP408 V0104/V0104P,
+In **Diagnostics**, open **Channel links** on DSP408 V0104/V0104P,
 FIR408 V0115P and DSP204/DSP206 V0104/V0104P over Ethernet, or on Mini and Mini
 Pro V010 over USB. Mini and Mini Pro link edits require the exact USB firmware
 identity. Select other independent channels from the same input or output
 bank to create a group. Select a member of an existing group to dissolve it.
-**Review change** reads the DSP
+**Review link edit** reads the DSP
 and shows the members, the active preset slot and what the firmware copies.
 The lowest channel leads a new group. On FIR408 V0115P the leader also copies
 its stored FIR coefficients, and the result must fit within 4096 active taps
 across both banks. Dissolving a group retains the current settings of each
 member. Mini channel names and output routing stay local.
 
-**Apply** starts the checked write sequence. The app verifies both banks
+**Apply or resume saved link edit** starts the checked write sequence. The app verifies both banks
 for each acknowledged row and reads the complete addressed configuration
-after completion. If a connection drops, reopen **Channel settings** on the
-same DSP and select **Resume saved change**. The app checks the saved intent,
+after completion. If a connection drops, reconnect to the same DSP and select
+**Apply or resume saved link edit** in **Diagnostics**. The app checks the saved intent,
 preset and configuration, then continues from the next outstanding row.
-The plan persists across application restarts. **Discard saved plan** clears
+The plan persists across application restarts. **Discard saved link plan** clears
 the local plan. Any rows already written remain on the DSP.
 
 ## Build and run the Linux application
@@ -377,25 +374,32 @@ The DLL's SHA-256 is
 
 The Windows package can be cross-built on Linux.
 
-## Verify
+## Maintaining the shared console
 
-The tracked files in `console/` come from the shared `dsp408-console-ui` repository.
-The Electron adapter translates their requests to native IPC. To update the snapshot,
-run the exporter from a checkout of the desired UI revision.
+For shared screens, styles, icons and translations, edit `web/` in the private
+`DoctorRemoteControl/dsp408-console-ui` repository. Commit the changes there
+first. From the Electron project, export the chosen commit and check the result.
+The generated files and their manifest belong in `console/`. The two
+host-owned files there are `console-adapter.js`, which translates requests
+to the native IPC bridge, and `package.json`, which declares ES modules.
 
 ```sh
 python3 /path/to/dsp408-console-ui/tools/export_console.py ./console --ref REVISION
 python3 /path/to/dsp408-console-ui/tools/export_console.py ./console --ref REVISION --check
 ```
 
-Run `npm test` from the project directory. On Linux, the renderer smoke
-tests use Xvfb and `xauth` to supply a display. Clearing
+## Verify
+
+`npm run build` verifies the checked-in file inventory and SHA-256 hashes in
+`console/console-ui.json` before compiling. Both package commands and
+`npm test` run this check using files in this repository.
+
+On Linux, the renderer smoke tests use Xvfb and `xauth` to supply a display. Clearing
 `ELECTRON_RUN_AS_NODE` lets Electron open a window from an IDE terminal.
 
 ```sh
 npm test
 env -u ELECTRON_RUN_AS_NODE xvfb-run -a npx electron test/renderer-mini-simulation.cjs
-env -u ELECTRON_RUN_AS_NODE xvfb-run -a npx electron test/renderer-link-edit.cjs
 # With playwright-core on NODE_PATH, exercise the normal or packaged window.
 xvfb-run -a node test/shared-window.cjs
 xvfb-run -a node test/shared-window.cjs "$PWD/release/DSP408-Controller-linux-x64/DSP408-Controller"

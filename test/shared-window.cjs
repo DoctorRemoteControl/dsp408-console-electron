@@ -5,7 +5,58 @@ const { tmpdir } = require("node:os");
 const { join, resolve } = require("node:path");
 const { _electron } = require("playwright-core");
 const { encodeFrame } = require("../dist/src/protocol.js");
-const { simulatedDsp } = require("../dist/test/simulated-dsp.js");
+const { simulatedDsp, interruptedCompactLinkDsp } = require("../dist/test/simulated-dsp.js");
+
+async function connectTcp(page, port) {
+  const form = page.locator("#host-connection form");
+  await form.getByLabel("Connection type").selectOption("tcp");
+  await form.getByLabel("DSP address").fill("127.0.0.1");
+  await form.getByLabel("Port").fill(String(port));
+  await page.locator("#host-connect").click();
+}
+
+async function checkLinkRecovery(page) {
+  const peer = await interruptedCompactLinkDsp();
+  const writes = () => peer.requests.filter(packet => packet[3] === 0x3b).map(packet => [...packet.subarray(4)]);
+  try {
+    await page.locator("#host-connection summary").click();
+    await page.locator("#host-disconnect").click();
+    await connectTcp(page, peer.target.port);
+    await page.locator("#nav-diagnostics").click();
+    const panel = page.locator(".control-card").filter({ has: page.getByRole("heading", { name: "Channel links", exact: true }) });
+    await panel.getByLabel("Bank").selectOption("outputs");
+    await panel.getByLabel("Out1", { exact: true }).check();
+    await panel.getByLabel("Out4", { exact: true }).check();
+    await panel.getByRole("button", { name: "Review link edit" }).click();
+    await panel.getByText("Out1 leads · Followers Out4").waitFor();
+    await panel.getByText("The leader's processing settings replace the followers' settings.").waitFor();
+    assert.deepEqual(writes(), []);
+    const apply = panel.getByRole("button", { name: "Apply or resume saved link edit" });
+    await apply.click();
+    await panel.getByText(/The link plan is still saved/).waitFor();
+    assert.deepEqual(writes(), [[2, 9]]);
+
+    // The new renderer must recover the persisted plan for this exact TCP peer.
+    await page.reload();
+    await connectTcp(page, peer.target.port);
+    await page.locator("#nav-diagnostics").click();
+    await panel.getByText("Out1 leads · Followers Out4").waitFor();
+    assert.deepEqual(writes(), [[2, 9]]);
+    await apply.click();
+    await panel.getByText("Channel links confirmed by DSP readback.").waitFor();
+    assert.deepEqual(writes(), [[2, 9], [5, 0]]);
+    await panel.getByLabel("Operation").selectOption("dissolve");
+    await panel.getByLabel("Bank").selectOption("outputs");
+    await panel.getByRole("radio", { name: /Out1.*Out4/ }).check();
+    await panel.getByRole("button", { name: "Review link edit" }).click();
+    await panel.getByText("Each channel keeps its current stored settings.").waitFor();
+    await panel.getByRole("button", { name: "Discard saved link plan" }).click();
+    await apply.waitFor({ state: "hidden" });
+    assert.deepEqual(writes(), [[2, 9], [5, 0]]);
+  } finally {
+    await peer.close();
+  }
+}
 
 async function exercise() {
   const profile = await mkdtemp(join(tmpdir(), "dsp408-shared-window-"));
@@ -31,7 +82,9 @@ async function exercise() {
     app = await _electron.launch({ executablePath, args, cwd: profile, env, timeout: 20000 });
     const page = await app.firstWindow();
     page.setDefaultTimeout(7500);
-    page.on("dialog", (dialog) => dialog.accept().catch(() => {}));
+    // Electron uses a native dialog for window.confirm. Keep simulator approvals
+    // deterministic after every navigation, including the interrupted link edit.
+    await page.addInitScript(() => { window.confirm = () => true; });
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.locator("#host-connect").waitFor();
@@ -50,9 +103,7 @@ async function exercise() {
     });
     assert.equal(injected, undefined, "The desktop page must enforce its local Content Security Policy");
     const form = page.locator("#host-connection form");
-    await form.locator("input").first().fill("127.0.0.1");
-    await form.locator("input[type=number]").fill(String(dsp.target.port));
-    await page.locator("#host-connect").click();
+    await connectTcp(page, dsp.target.port);
     await page.waitForFunction(() => document.querySelectorAll(".channel-led").length === 12);
     await page.locator("#nav-channel").click();
     await page.locator("#channel-select").selectOption("Out8");
@@ -88,9 +139,6 @@ async function exercise() {
     await page.waitForFunction(
       () => document.documentElement.lang === "en" && document.querySelectorAll(".channel-led").length === 8
     );
-    await page.evaluate(() => {
-      window.confirm = () => true;
-    });
     const mute = page.locator('.channel[data-channel="Out1"] .mute');
     if ((await mute.getAttribute("aria-pressed")) !== "true") await mute.click();
     await page.waitForFunction(
@@ -112,9 +160,10 @@ async function exercise() {
     await page.waitForFunction(
       () => document.querySelector('.channel[data-channel="Out1"] .mute').getAttribute("aria-pressed") === "true"
     );
+    await checkLinkRecovery(page);
     assert.deepEqual(errors, []);
     console.log(
-      "Electron shared console: TCP Out8 EQ, 512 FIR coefficients, language reload, Mini Pro mute and preset save/recall passed."
+      "Electron shared console: TCP Out8 EQ, 512 FIR coefficients, language reload, Mini Pro preset save/recall and interrupted link recovery passed."
     );
   } catch (error) {
     const active = app?.windows()[0];

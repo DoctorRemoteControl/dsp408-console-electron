@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { createHost } from "../console/console-adapter.js";
 import { DesktopController } from "../dist/src/controller.js";
 import { MiniPresetSimulation } from "../dist/src/mini-simulation.js";
-import { simulatedDsp } from "../dist/test/simulated-dsp.js";
+import { simulatedDsp, interruptedCompactLinkDsp } from "../dist/test/simulated-dsp.js";
 
 function storage() {
   const values = new Map();
@@ -96,26 +96,7 @@ test("stale device-side gain is detected before the controller sends a gain writ
 });
 
 test("compact TCP recovery survives renderer recreation and resumes only the unfinished link rows", async () => {
-  const { encodeFrame } = await import("../dist/src/protocol.js");
-  const links = [154, 294, 394, 494, 594, 694];
-  const image = Buffer.alloc(724);
-  links.forEach((offset, i) => image.writeUInt16LE(1 << (i < 2 ? i : i - 2), offset));
-  let rejectFirst = true;
-  const peer = await simulatedDsp("DSP204 V0104", "normal", (packet, original) => {
-    const [command, selector, mask] = packet.subarray(3);
-    if (command === 0x27) {
-      const block = image.subarray(selector * 50, selector * 50 + 50);
-      return encodeFrame(Buffer.concat([Buffer.from([1, 0, 2 + block.length, 0x24, selector]), block]));
-    }
-    if (command === 0x3b) {
-      image.writeUInt16LE(mask, links[selector]);
-      if (rejectFirst) {
-        rejectFirst = false;
-        return encodeFrame(Buffer.from([1, 0, 2, 1, 0]));
-      }
-    }
-    return original;
-  });
+  const peer = await interruptedCompactLinkDsp();
   const controller = new DesktopController(),
     persistent = storage(),
     tab = storage();
@@ -195,5 +176,35 @@ test("FIR Out8 PEQ change uses band nine and the review revision on the native w
   } finally {
     await host.disconnect();
     await peer.close();
+  }
+});
+
+test("Mini USB readback offers four physical outputs, seven EQ bands and a read-only preset directory", async () => {
+  const firmware = "4x4MINIPRO V010";
+  const image = new MiniPresetSimulation(firmware).read();
+  const ids = ["InA", "InB", "InC", "InD", "Out1", "Out2", "Out3", "Out4"];
+  const state = {
+    firmware, phase: "connected", transport: "usb", activePreset: image.active,
+    channels: image.channels.map((c, index) => ({ ...c, index, name: ids[index], linkGroup: image.linkGroups[index] }))
+  };
+  const host = createHost({
+    getSnapshot: () => state,
+    getMiniSettings: () => state,
+    getPresets: () => image
+  }, storage(), storage());
+  const profile = await host.describe();
+  assert.deepEqual(profile.outputs, ids.slice(4));
+  const bands = await host.request("peq-json", { query: { channel: "Out4" } });
+  assert.equal(bands.bands.length, 7);
+  const matrix = await host.request("matrix-json");
+  assert.deepEqual(matrix.outputs[3].inputs.map(row => row.enabled), [false, false, false, true]);
+  const links = await host.request("mini-links-json");
+  assert.deepEqual(links.outputs.groups, profile.outputs.map(output => [output]));
+  const directory = await host.request("presets-json");
+  assert.equal(directory.slots.at(-1).slot, "U30");
+  assert.equal(directory.active_name, image.active.name);
+  for (const operation of ["peq", "test-tone-sine", "preset-store", "simulation-store", "simulation-recall"]) {
+    assert.ok(!profile.writes.includes(operation));
+    await assert.rejects(host.request(operation, { method: "POST", body: {} }), { httpStatus: 403 });
   }
 });

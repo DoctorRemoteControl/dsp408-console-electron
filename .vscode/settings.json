@@ -1,0 +1,9 @@
+{
+  "files.readonlyInclude": {
+    "console/**": true
+  },
+  "files.readonlyExclude": {
+    "console/console-adapter.js": true,
+    "console/package.json": true
+  }
+}
