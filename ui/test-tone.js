@@ -18,11 +18,12 @@ let testToneOptionLanguage;
 
 function supportsTestTone() {
   return snapshot.phase === "connected" && typeof api?.getTestTone === "function" &&
-    (classicSettingsReadOnly() || canEditTestTone());
+    (snapshot.firmware === "DSP408 V0104" || classicSettingsReadOnly() || canEditTestTone());
 }
 
 function canEditTestTone() {
-  return snapshot.transport === "tcp" && compactClassicFirmwares.has(snapshot.firmware) &&
+  return snapshot.transport === "tcp" &&
+    (snapshot.firmware === "DSP408 V0104" || compactClassicFirmwares.has(snapshot.firmware)) &&
     typeof api?.setTestToneSource === "function" && typeof api?.setTestToneSine === "function";
 }
 

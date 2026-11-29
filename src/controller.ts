@@ -26,7 +26,7 @@ import {
 import { ResponseTimeout, TcpTransport } from './transport.js';
 import { isUsbDevicePath, UsbTransport } from './usb-transport.js';
 import type {
-  ActivePreset, ChannelNameEditResult, ChannelState, CompactClassicFirmware, CompressorEditResult, CompressorState,
+  ActivePreset, ChannelNameEditResult, ChannelState, CompressorEditResult, CompressorState,
   CompressorValues, ConnectionTarget, CrossoverEditResult, CrossoverPass, CrossoverState,
   DspTransport, Firmware, FirGeneratorEditResult, FirGeneratorState, FirGeneratorValues, FirMode, FirModeEditResult,
   GateEditResult, GateState, GateValues,
@@ -77,7 +77,7 @@ type Session = {
 type ReadySession = Session & { transport: DspTransport; firmware: Firmware };
 type LanSession = ReadySession & { transport: TcpTransport };
 type TestToneSession = ReadySession & { firmware: TestToneFirmware };
-type TestToneWriteSession = LanSession & { firmware: CompactClassicFirmware };
+type TestToneWriteSession = LanSession & { firmware: Exclude<TestToneFirmware, typeof DSP408_V0104P> };
 
 type UsbOpener = (path: string, signal: AbortSignal) => Promise<DspTransport>;
 
@@ -1385,9 +1385,10 @@ export class DesktopController {
   private testToneSession(forWrite: false): TestToneSession;
   private testToneSession(forWrite: boolean): TestToneSession {
     const session = forWrite ? this.lanSession(true, 'testTone') : this.readySession(false, 'testTone');
-    if (!isCompactClassicFirmware(session.firmware) && (forWrite || session.firmware !== DSP408_V0104P)) {
-      throw new Error(forWrite ? 'Test tone requires a supported compact DSP LAN connection.'
-        : 'Reading test tone requires DSP408 V0104P or a supported compact DSP LAN connection.');
+    if (!isCompactClassicFirmware(session.firmware) && session.firmware !== 'DSP408 V0104' &&
+        (forWrite || session.firmware !== DSP408_V0104P)) {
+      throw new Error(forWrite ? 'Editing test tone requires DSP408 V0104 or a supported compact DSP over LAN.'
+        : 'Reading test tone requires DSP408 V0104, DSP408 V0104P or a supported compact DSP over LAN.');
     }
     return session as TestToneSession;
   }

@@ -9,7 +9,7 @@ it reads the stored parameter back from the DSP and shows the actual value.
 
 | Firmware | Ethernet | USB HID reads on Linux and Windows x64 |
 | --- | --- | --- |
-| DSP408 V0104 | Live meters, settings reads and supported edits | Live meters and settings reads |
+| DSP408 V0104 | Live meters, settings reads and supported edits including test tone | Live meters and settings reads including test tone |
 | FIR408 V0113P | Live meters, settings reads and supported edits | Live meters and settings reads |
 | DSP204 and DSP206 V0104 / V0104P | Live meters and checked gain, mute, delay, crossover, PEQ, routing matrix, input gate, output compressor, limiter and test tone edits | Live meters and crossover reads |
 | DSP408 V0104P | Live meters and read-only crossover, gate, compressor, limiter and test tone settings | Live meters and read-only crossover, gate, compressor, limiter and test tone settings |
@@ -43,21 +43,22 @@ The Ethernet dynamics dialogs cover **Input gates** for InA and InB and
 Threshold uses 0.5 dB steps. Each edit requires an unlinked target and checks
 the full gate record or both output dynamics records and their bank's link
 words before and after the write. The compact limiter has a fixed ratio.
-Open **Test tone** to read the global source and stored sine frequency.
-Choose **Analog input**, **Pink noise**, **White noise**, or **Sine**. The 31
-sine frequencies range from 20 Hz to 20 kHz. Use **Apply** to send the change.
-A source-only edit retains the current selector. **Analog input** restores
-the input path and resets an invalid selector to 20 Hz. Choosing a sine
-frequency explicitly sets both source and selector. The app verifies both
-stored values after the DSP acknowledgment and closes the connection if
-it cannot confirm them. Editing the test tone on DSP204 and DSP206 requires
-Ethernet.
 
 DSP408 V0104P shows high-pass and low-pass settings for InA–InD and
 Out1–Out8 in **Channel settings**. **Input gates**, **Output compressors** and
-**Limiters** read the stored dynamics settings on demand. **Test tone** shows
-the global source and stored sine frequency. **Refresh** reads both values
-again. On both Ethernet and USB HID, all DSP408 V0104P settings are read-only.
+**Limiters** read the stored dynamics settings on demand. On both Ethernet
+and USB HID, all DSP408 V0104P settings are read-only.
+
+Open **Test tone** to read the global source and stored sine frequency, and
+use **Refresh** to read both values again. DSP408 V0104 and V0104P support
+reads over Ethernet and USB HID. DSP408 V0104, DSP204 and DSP206 support
+edits over Ethernet. Choose **Analog input**, **Pink noise**, **White noise**,
+or **Sine**. The 31 sine frequencies range from 20 Hz to 20 kHz. Use **Apply**
+to send the change. A source-only edit retains the current selector.
+**Analog input** restores the input path and resets an invalid selector to
+20 Hz. Choosing a sine frequency explicitly sets both source and selector.
+The app verifies both stored values after the DSP acknowledgment and closes
+the connection if it cannot confirm them.
 
 The Mini and Mini Pro firmware IDs `4x4MINI V010` and `4x4MINIPRO V010`
 open a USB meter-only view with four inputs and four outputs. The view shows

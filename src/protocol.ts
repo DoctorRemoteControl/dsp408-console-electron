@@ -124,7 +124,7 @@ const TEST_TONE_SINE_FREQUENCIES_HZ: readonly number[] = Object.freeze([
 ]);
 
 type MeterOnlyFirmware = typeof DSP408_V0104P | CompactClassicFirmware | MiniFirmware;
-export type TestToneFirmware = typeof DSP408_V0104P | CompactClassicFirmware;
+export type TestToneFirmware = 'DSP408 V0104' | typeof DSP408_V0104P | CompactClassicFirmware;
 type CompactMeterProfile = Pick<Profile, 'blockCount' | 'lastBlockSize'> & { channels: readonly number[] };
 
 const DSP204_METERS: CompactMeterProfile = { blockCount: 15, lastBlockSize: 24, channels: [0, 1, 4, 5, 6, 7] };
@@ -312,7 +312,7 @@ export function readBlockReply(payload: Uint8Array, firmware: Firmware, block: n
 }
 
 function testToneGeometry(firmware: TestToneFirmware): Pick<Profile, 'blockCount' | 'lastBlockSize'> {
-  return firmware === DSP408_V0104P ? CLASSIC_PROFILE : COMPACT_METERS[firmware];
+  return firmware === 'DSP408 V0104' || firmware === DSP408_V0104P ? CLASSIC_PROFILE : COMPACT_METERS[firmware];
 }
 
 export function testToneBlock(firmware: TestToneFirmware): number {

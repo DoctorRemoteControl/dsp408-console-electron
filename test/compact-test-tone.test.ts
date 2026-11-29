@@ -4,15 +4,18 @@ import { DesktopController } from '../src/controller.js';
 import { encodeFrame, readBlockReply } from '../src/protocol.js';
 import { simulatedDsp } from './simulated-dsp.js';
 
-type ToneFirmware = `DSP${204 | 206} V0104${'' | 'P'}`;
+type ToneFirmware = `DSP${204 | 206} V0104${'' | 'P'}` | 'DSP408 V0104';
 type Anomaly = 'ack-malformed' | 'ack-missing' | 'readback-short' | 'readback-missing' | 'readback-wrong-block' | 'source-mismatch' | 'selector-mismatch';
 
 async function tonePeer(firmware: ToneFirmware, initialSource: number, initialSelector: number, anomaly?: Anomaly) {
-  const is204 = firmware.startsWith('DSP204');
-  const block = is204 ? 0x0e : 0x12;
-  const size = is204 ? 24 : 28;
-  const offset = is204 ? 12 : 16;
+  const [block, size, offset] = firmware === 'DSP408 V0104' ? [0x1c, 48, 36]
+    : firmware.startsWith('DSP204') ? [0x0e, 24, 12] : [0x12, 28, 16];
   const config = Buffer.alloc(block * 50 + size);
+  if (firmware === 'DSP408 V0104') {
+    // Native firmware block 0x1C with analog input and selector 0.
+    Buffer.from('180100000000800000000000000000000000000000000000000000000000000000000000000000000000000000000000', 'hex')
+      .copy(config, block * 50);
+  }
   const setTone = (source: number, selector: number) => {
     config.writeUInt16LE(source, block * 50 + offset);
     config.writeUInt16LE(selector, block * 50 + offset + 2);
@@ -46,13 +49,14 @@ async function tonePeer(firmware: ToneFirmware, initialSource: number, initialSe
   return { ...peer, traffic, block, setTone, onWrite: (callback: () => void) => { inspectPending = callback; } };
 }
 
-for (const firmware of ['DSP204 V0104', 'DSP204 V0104P', 'DSP206 V0104', 'DSP206 V0104P'] as const) {
+for (const firmware of ['DSP204 V0104', 'DSP204 V0104P', 'DSP206 V0104', 'DSP206 V0104P', 'DSP408 V0104'] as const) {
   test(`${firmware}: test tone reads the short tail and verifies all four sources`, async t => {
     const peer = await tonePeer(firmware, 0, 2);
     const controller = new DesktopController();
     t.after(async () => { controller.disconnect(); await peer.close(); });
     await controller.connect(peer.target);
     assert.equal(controller.getSnapshot().testTone, null);
+    peer.traffic.length = 0;
     const read = await controller.getTestTone();
     assert.deepEqual(read.testTone, {
       sourceRaw: 0, sineSelectorRaw: 2, sineFrequencyHz: 31.5,
@@ -82,8 +86,8 @@ for (const firmware of ['DSP204 V0104', 'DSP204 V0104P', 'DSP206 V0104', 'DSP206
   });
 }
 
-test('test tone preserves raw words, rejects an invalid selector for source-only noise and recovers analog', async t => {
-  const peer = await tonePeer('DSP204 V0104P', 0x0103, 0x011e);
+test('DSP408 V0104 preserves raw words, rejects an invalid selector for source-only noise and recovers analog', async t => {
+  const peer = await tonePeer('DSP408 V0104', 0x0103, 0x011e);
   const controller = new DesktopController();
   t.after(async () => { controller.disconnect(); await peer.close(); });
   await controller.connect(peer.target);
@@ -119,36 +123,40 @@ for (const anomaly of [
   'ack-malformed', 'ack-missing', 'readback-short', 'readback-missing',
   'readback-wrong-block', 'source-mismatch', 'selector-mismatch',
 ] as const) {
-  test(`test tone clears confirmed state and sends the write once after ${anomaly}`, async t => {
-    const peer = await tonePeer('DSP206 V0104P', 0, 15, anomaly);
-    const controller = new DesktopController();
-    t.after(async () => { controller.disconnect(); await peer.close(); });
-    await controller.connect(peer.target);
-    assert.equal((await controller.getTestTone()).testTone?.sineSelectorRaw, 15);
-    let observedWhileWriting;
-    peer.onWrite(() => { observedWhileWriting = controller.getSnapshot().testTone; });
-    await assert.rejects(controller.setTestToneSine(30), /acknowledge|read back|could not be verified/i);
-    assert.equal(observedWhileWriting, null);
-    assert.equal(controller.getSnapshot().phase, 'error');
-    assert.equal(controller.getSnapshot().testTone, null);
-    assert.deepEqual(peer.traffic.filter(request => request[3] === 0x39), [[0, 1, 3, 0x39, 3, 30]]);
-    await assert.rejects(controller.setTestToneSource(0), /connect a DSP/i);
-  });
+  for (const firmware of ['DSP206 V0104P', 'DSP408 V0104'] as const) {
+    test(`${firmware} clears confirmed test tone and sends the write once after ${anomaly}`, async t => {
+      const peer = await tonePeer(firmware, 0, 15, anomaly);
+      const controller = new DesktopController();
+      t.after(async () => { controller.disconnect(); await peer.close(); });
+      await controller.connect(peer.target);
+      assert.equal((await controller.getTestTone()).testTone?.sineSelectorRaw, 15);
+      let observedWhileWriting;
+      peer.onWrite(() => { observedWhileWriting = controller.getSnapshot().testTone; });
+      peer.traffic.length = 0;
+      await assert.rejects(controller.setTestToneSine(30), /acknowledge|read back|could not be verified/i);
+      assert.equal(observedWhileWriting, null);
+      assert.equal(controller.getSnapshot().phase, 'error');
+      assert.equal(controller.getSnapshot().testTone, null);
+      const write = [0, 1, 3, 0x39, 3, 30];
+      const read = [0, 1, 2, 0x27, peer.block];
+      assert.deepEqual(peer.traffic, anomaly.startsWith('ack-') ? [write] : [write, read]);
+      await assert.rejects(controller.setTestToneSource(0), /connect a DSP/i);
+    });
+  }
 }
 
-for (const firmware of ['DSP408 V0104', 'FIR408 V0113P'] as const) {
-  test(`${firmware} has no test-tone read or write on LAN`, async t => {
-    const peer = await simulatedDsp(firmware);
-    const controller = new DesktopController();
-    t.after(async () => { controller.disconnect(); await peer.close(); });
-    await controller.connect(peer.target);
-    assert.equal(controller.getSnapshot().testTone, null);
-    await assert.rejects(controller.getTestTone(), /requires/i);
-    await assert.rejects(controller.setTestToneSource(1), /requires/i);
-    await assert.rejects(controller.setTestToneSine(3), /requires/i);
-    assert.ok(peer.requests.every(request => request[3] !== 0x39));
-  });
-}
+test('FIR408 V0113P has no test-tone read or write on LAN', async t => {
+  const peer = await simulatedDsp('FIR408 V0113P');
+  const controller = new DesktopController();
+  t.after(async () => { controller.disconnect(); await peer.close(); });
+  await controller.connect(peer.target);
+  assert.equal(controller.getSnapshot().testTone, null);
+  const before = peer.requests.length;
+  await assert.rejects(controller.getTestTone(), /requires/i);
+  await assert.rejects(controller.setTestToneSource(1), /requires/i);
+  await assert.rejects(controller.setTestToneSine(3), /requires/i);
+  assert.ok(peer.requests.slice(before).every(request => request[3] === 0x40));
+});
 
 test('the test-tone workflow refuses compact firmware over USB', async t => {
   const firmware = 'DSP204 V0104P';

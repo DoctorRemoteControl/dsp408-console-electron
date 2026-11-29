@@ -117,7 +117,19 @@ for (const firmware of ['DSP408 V0104', 'FIR408 V0113P'] as const) {
     await assert.rejects(controller.setDelay(11, 1), /LAN connection/);
     await assert.rejects(controller.setPolarity(11, true), /LAN connection/);
     await assert.rejects(controller.setCrossover(11, 'hp', 80, 'lr24', '0000000000000000'), /LAN connection/);
-    await assert.rejects(controller.getTestTone(), /LAN connection/);
+    if (fir) {
+      await assert.rejects(controller.getTestTone(), /requires/i);
+    } else {
+      const beforeTone = requests.length;
+      // Change the current DSP words after startup to verify an addressed refresh.
+      store(1436, Buffer.from([3, 0, 17, 0]));
+      const tone = (await controller.getTestTone()).testTone;
+      assert.equal(tone?.sourceRaw, 3);
+      assert.equal(tone?.sineSelectorRaw, 17);
+      assert.equal(tone?.sineFrequencyHz, 1000);
+      assert.deepEqual(requests.slice(beforeTone).filter(request => request[3] !== 0x40).map(request => [...request]),
+        [[0, 1, 2, 0x27, 0x1c]]);
+    }
     await assert.rejects(controller.setTestToneSource(0), /LAN connection/);
     await assert.rejects(controller.setTestToneSine(17), /LAN connection/);
     const beforeName = requests.length;
