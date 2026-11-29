@@ -11,7 +11,7 @@ function reply(command: number, data: Uint8Array = Buffer.alloc(0)): Buffer {
 }
 
 export function simulatedResponses(firmware: Firmware, behavior: Behavior = 'normal') {
-  const fir = firmware === 'FIR408 V0113P';
+  const fir = firmware === 'FIR408 V0113P' || firmware === 'FIR408 V0115P';
   const exactIdentity = firmware === 'DSP408 V0104P' || (fir && behavior !== 'padded-identity');
   const compact = ['DSP204 V0104', 'DSP204 V0104P', 'DSP206 V0104', 'DSP206 V0104P'].includes(firmware);
   const out8 = Buffer.alloc(fir ? 50 : 48);

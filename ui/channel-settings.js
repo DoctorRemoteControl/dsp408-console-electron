@@ -78,6 +78,7 @@ function makePassEditor(pass) {
 const passEditors = { hp: makePassEditor("hp"), lp: makePassEditor("lp") };
 
 function supportsChannelSettings(source) {
+  if (firLinkSettingsReadOnly(source)) return source.phase === "connected";
   if (source.phase === "connected" && classicSettingsReadOnly(source)) {
     return source.channels.some(channel => channel.crossover != null);
   }
@@ -260,7 +261,7 @@ function renderPass(pass, settings, writeReady) {
 }
 
 function renderSettingsLinkGroup(channel) {
-  settingsLinkGroup.hidden = snapshot.firmware !== "DSP408 V0104";
+  settingsLinkGroup.hidden = !["DSP408 V0104", "FIR408 V0113P", "FIR408 V0115P"].includes(snapshot.firmware);
   if (settingsLinkGroup.hidden) return;
 
   const group = channel?.linkGroup;
@@ -285,11 +286,13 @@ function renderChannelSettings(status, writeReady) {
 
   const compact = compactClassicFirmwares.has(snapshot.firmware);
   const classicReadOnly = classicSettingsReadOnly();
-  const readOnly = snapshot.transport === "usb" || classicReadOnly;
+  const firLinkReadOnly = firLinkSettingsReadOnly();
+  const readOnly = snapshot.transport === "usb" || classicReadOnly || firLinkReadOnly;
   const editReady = writeReady && !readOnly;
-  settingsTiming.hidden = classicReadOnly || (compact && !compactScalarControls());
+  settingsTiming.hidden = classicReadOnly || firLinkReadOnly || (compact && !compactScalarControls());
   settingsPolarity.form.hidden = compact;
-  setText(settingsReadOnly, translate(compact || classicReadOnly ? "crossoverReadOnly" : "usbChannelSettingsReadOnly"));
+  setText(settingsReadOnly, translate(firLinkReadOnly ? "settingsReadOnly"
+    : compact || classicReadOnly ? "crossoverReadOnly" : "usbChannelSettingsReadOnly"));
   settingsDialog.dataset.readOnly = String(readOnly);
   settingsReadOnly.hidden = !readOnly;
   const channel = readError ? undefined : snapshotChannel(settingsIndex);

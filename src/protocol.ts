@@ -16,6 +16,7 @@ const ACTIVE_PRESET_NAME_OFFSET = 2;
 const PRESET_NAME_SIZE = 14;
 const FIRST_OUTPUT = 4;
 export const DSP408_V0104P = 'DSP408 V0104P';
+export const FIR_LINK_READ_ONLY_FIRMWARE = 'FIR408 V0115P';
 const MINI_CHANNEL_COUNT = 8;
 const METER_CHANNELS = Array.from({ length: CHANNEL_COUNT }, (_, index) => index);
 const MINI_METER_CHANNELS = METER_CHANNELS.slice(0, MINI_CHANNEL_COUNT);
@@ -123,7 +124,8 @@ const TEST_TONE_SINE_FREQUENCIES_HZ: readonly number[] = Object.freeze([
   800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000,
 ]);
 
-type MeterOnlyFirmware = typeof DSP408_V0104P | CompactClassicFirmware | MiniFirmware;
+type MeterOnlyFirmware = typeof DSP408_V0104P | typeof FIR_LINK_READ_ONLY_FIRMWARE | CompactClassicFirmware | MiniFirmware;
+type ChannelLinkFirmware = 'DSP408 V0104' | 'FIR408 V0113P' | typeof FIR_LINK_READ_ONLY_FIRMWARE;
 export type TestToneFirmware = 'DSP408 V0104' | typeof DSP408_V0104P | CompactClassicFirmware;
 type CompactMeterProfile = Pick<Profile, 'blockCount' | 'lastBlockSize'> & { channels: readonly number[] };
 
@@ -136,19 +138,22 @@ const COMPACT_METERS: Record<CompactClassicFirmware, CompactMeterProfile> = {
   'DSP206 V0104P': DSP206_METERS,
 };
 
-const PROFILES: Record<Exclude<Firmware, MeterOnlyFirmware>, Profile> = {
+const FIR_PROFILE: Profile = {
+  gainAddresses: [146, 284, 422, 560, 668, 776, 884, 992, 1100, 1208, 1316, 1424],
+  inputRecordStride: 138,
+  labelOutputStart: 568,
+  outputRecordStride: 108,
+  muteOffsets: [32, 34],
+  muteWidth: 1,
+  blockCount: 32,
+  lastBlockSize: 6,
+  meterSize: 46,
+};
+
+const PROFILES: Record<Exclude<Firmware, MeterOnlyFirmware> | typeof FIR_LINK_READ_ONLY_FIRMWARE, Profile> = {
   'DSP408 V0104': CLASSIC_PROFILE,
-  'FIR408 V0113P': {
-    gainAddresses: [146, 284, 422, 560, 668, 776, 884, 992, 1100, 1208, 1316, 1424],
-    inputRecordStride: 138,
-    labelOutputStart: 568,
-    outputRecordStride: 108,
-    muteOffsets: [32, 34],
-    muteWidth: 1,
-    blockCount: 32,
-    lastBlockSize: 6,
-    meterSize: 46,
-  },
+  'FIR408 V0113P': FIR_PROFILE,
+  [FIR_LINK_READ_ONLY_FIRMWARE]: FIR_PROFILE,
 };
 
 export function isMiniFirmware(firmware: string | null): firmware is MiniFirmware {
@@ -160,7 +165,12 @@ export function isCompactClassicFirmware(firmware: string | null): firmware is C
 }
 
 export function isMeterOnlyFirmware(firmware: string | null): firmware is MeterOnlyFirmware {
-  return firmware === DSP408_V0104P || isCompactClassicFirmware(firmware) || isMiniFirmware(firmware);
+  return firmware === DSP408_V0104P || firmware === FIR_LINK_READ_ONLY_FIRMWARE ||
+    isCompactClassicFirmware(firmware) || isMiniFirmware(firmware);
+}
+
+export function supportsChannelLinkGroups(firmware: Firmware): firmware is ChannelLinkFirmware {
+  return firmware === 'DSP408 V0104' || firmware === 'FIR408 V0113P' || firmware === FIR_LINK_READ_ONLY_FIRMWARE;
 }
 
 export function meterChannelIndexes(firmware: Firmware): readonly number[] {
@@ -169,7 +179,7 @@ export function meterChannelIndexes(firmware: Firmware): readonly number[] {
 }
 
 function profileFor(firmware: Firmware): Profile {
-  if (isMeterOnlyFirmware(firmware) || !Object.hasOwn(PROFILES, firmware)) {
+  if (!supportsChannelLinkGroups(firmware)) {
     throw new Error('Unsupported DSP settings firmware');
   }
   return PROFILES[firmware];
@@ -302,7 +312,7 @@ export function readBlockRequest(block: number): Buffer {
 export function readBlockReply(payload: Uint8Array, firmware: Firmware, block: number): Buffer {
   const classic = isCompactClassicFirmware(firmware) ? COMPACT_METERS[firmware] : CLASSIC_PROFILE;
   const geometry = isMiniFirmware(firmware) ? { blockCount: 10, lastBlockSize: 30 }
-    : isMeterOnlyFirmware(firmware) ? classic : profileFor(firmware);
+    : supportsChannelLinkGroups(firmware) ? profileFor(firmware) : classic;
   checkInteger(block, geometry.blockCount - 1, 'Block');
   const size = block === geometry.blockCount - 1 ? geometry.lastBlockSize : BLOCK_SIZE;
   if (!isReply(payload, 0x24) || payload[4] !== block || payload.length !== size + 5) {
@@ -628,11 +638,20 @@ export function compactCrossoverLinkAddresses(firmware: Firmware, channel: numbe
 }
 
 export function crossoverLinkAddresses(firmware: Firmware, channel: number): readonly number[] {
-  if (firmware !== 'DSP408 V0104') return compactCrossoverLinkAddresses(firmware, channel);
-  const gains = CLASSIC_PROFILE.gainAddresses;
+  return firmware === 'DSP408 V0104'
+    ? channelLinkAddresses(firmware, channel) : compactCrossoverLinkAddresses(firmware, channel);
+}
+
+function channelLinkAddresses(firmware: ChannelLinkFirmware, channel: number): readonly number[] {
+  const gains = profileFor(firmware).gainAddresses;
   const bank = channel < FIRST_OUTPUT ? gains.slice(0, FIRST_OUTPUT) : gains.slice(FIRST_OUTPUT);
-  // The 16-bit link word follows the gain, delay and polarity words.
+  // The 16-bit link word follows the gain, polarity and delay words.
   return bank.map(address => address + 6);
+}
+
+export function channelLinkBlocks(firmware: ChannelLinkFirmware): readonly number[] {
+  return [...new Set([0, FIRST_OUTPUT].flatMap(first => channelLinkAddresses(firmware, first))
+    .map(address => Math.floor(address / BLOCK_SIZE)))];
 }
 
 export function readLinkWords(
@@ -660,10 +679,12 @@ function validLinkBank(links: readonly (number | null)[]): boolean {
   return true;
 }
 
-export function readV0104LinkGroups(blocks: ReadonlyMap<number, Uint8Array>): (ChannelLinkGroup | null)[] {
+export function readChannelLinkGroups(
+  firmware: ChannelLinkFirmware, blocks: ReadonlyMap<number, Uint8Array>,
+): (ChannelLinkGroup | null)[] {
   const groups: (ChannelLinkGroup | null)[] = Array(CHANNEL_COUNT).fill(null);
   for (const first of [0, FIRST_OUTPUT]) {
-    const links = readLinkWords(crossoverLinkAddresses('DSP408 V0104', first), blocks);
+    const links = readLinkWords(channelLinkAddresses(firmware, first), blocks);
     if (!validLinkBank(links)) continue;
     for (const [owner, mask] of links.entries()) {
       if (!mask) continue;
@@ -1477,7 +1498,7 @@ export function decodeMeters(
   if (!isReply(payload, 0x40) || payload.length !== profile.meterSize) {
     throw new Error('Invalid DSP meter reply');
   }
-  const fir = firmware === 'FIR408 V0113P';
+  const fir = profile === FIR_PROFILE;
   const float = new DataView(new ArrayBuffer(4));
   return meterChannelIndexes(firmware).map(channel => {
     const offset = 4 + channel * 3;
@@ -1485,7 +1506,7 @@ export function decodeMeters(
     const tail = payload[offset + 2];
     let levelDb: number | null;
     let clip: boolean | null = null;
-    if (fir) {
+    if (firmware === 'FIR408 V0113P') {
       const silent = payload[offset + 1] === 0xff;
       levelDb = silent ? -60 : firMeterLevel(raw, tail);
       // Only InA and InB have a confirmed FIR408 clipping threshold.
@@ -1499,7 +1520,7 @@ export function decodeMeters(
       if (Number.isFinite(amplitude) && amplitude >= 0) {
         levelDb = 20 * Math.log10(amplitude === 0 ? 1e-7 : amplitude);
         const clipWord = channel < FIRST_OUTPUT ? CLASSIC_INPUT_CLIP_WORD : CLASSIC_OUTPUT_CLIP_WORD;
-        if (packed !== clipWord) clip = amplitude > 0 && packed > clipWord;
+        if (!fir && packed !== clipWord) clip = amplitude > 0 && packed > clipWord;
       }
     }
     const mask = 1 << (channel - FIRST_OUTPUT);

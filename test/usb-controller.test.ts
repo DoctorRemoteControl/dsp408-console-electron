@@ -67,11 +67,11 @@ for (const firmware of ['DSP408 V0104', 'FIR408 V0113P'] as const) {
     };
     store(fir ? 148 : 150, fir ? Buffer.from([1, 0]) : Buffer.from([0, 1]));
     store(fir ? 150 : 152, Buffer.from([6, 0]));
-    if (!fir) {
-      store(1300, Buffer.from([0, 255]));
-      [154, 294, 434, 574, 678, 782, 886, 990, 1094, 1198, 1302, 1406].forEach((address, index) =>
-        store(address, Buffer.from([[9, 2, 4, 0, 1, 130, 4, 8, 16, 32, 64, 0][index], 0])));
-    }
+    if (!fir) store(1300, Buffer.from([0, 255]));
+    const linkAddresses = fir ? [152, 290, 428, 566, 674, 782, 890, 998, 1106, 1214, 1322, 1430]
+      : [154, 294, 434, 574, 678, 782, 886, 990, 1094, 1198, 1302, 1406];
+    const linkWords = [9, 2, 4, 0, 1, 130, 4, 8, 16, 32, 64, 0];
+    linkAddresses.forEach((address, index) => store(address, Buffer.from([linkWords[index], 0])));
     const row = fir ? 11 : 5;
     const pair = fir ? 'aa002c010a142401' : 'aa002c010a14';
     store(fir ? 1344 : 698, Buffer.from(pair, 'hex'));
@@ -96,14 +96,12 @@ for (const firmware of ['DSP408 V0104', 'FIR408 V0113P'] as const) {
     if (fir) {
       assert.deepEqual(snapshot.channels.slice(4).map(channel => channel.firMode),
         ['fir', 'iir', 'fir', 'iir', 'fir', 'iir', null, 'iir']);
-      assert.ok(snapshot.channels.every(channel => !Object.hasOwn(channel, 'linkGroup')));
-    } else {
-      assert.deepEqual(snapshot.channels[0].linkGroup, { owner: 0, members: [0, 3] });
-      assert.deepEqual(snapshot.channels[3].linkGroup, { owner: 0, members: [0, 3] });
-      assert.deepEqual(snapshot.channels[4].linkGroup, { owner: 4, members: [4] });
-      assert.deepEqual(snapshot.channels[5].linkGroup, { owner: 5, members: [5, 11] });
-      assert.deepEqual(snapshot.channels[11].linkGroup, { owner: 5, members: [5, 11] });
     }
+    assert.deepEqual(snapshot.channels[0].linkGroup, { owner: 0, members: [0, 3] });
+    assert.deepEqual(snapshot.channels[3].linkGroup, { owner: 0, members: [0, 3] });
+    assert.deepEqual(snapshot.channels[4].linkGroup, { owner: 4, members: [4] });
+    assert.deepEqual(snapshot.channels[5].linkGroup, { owner: 5, members: [5, 11] });
+    assert.deepEqual(snapshot.channels[11].linkGroup, { owner: 5, members: [5, 11] });
     assert.equal(snapshot.channels[0].delayMs, 6 / 96);
     assert.equal(snapshot.channels[0].polarityInverted, true);
     if (!fir) assert.equal(snapshot.channels[10].delayMs, 680);
@@ -491,3 +489,22 @@ for (const firmware of ['DSP408 V0104', 'FIR408 V0113P'] as const) {
     assert.equal(requests.length, afterRead);
   });
 }
+
+test('USB FIR408 V0115P reads both link banks with the FIR layout and rejects writes', async t => {
+  const configuration = new Map([
+    [152, 9], [290, 2], [428, 4], [566, 0],
+    [674, 1], [782, 130], [890, 4], [998, 8],
+    [1106, 16], [1214, 32], [1322, 64], [1430, 0],
+  ]);
+  const { controller, requests } = simulatedUsb('FIR408 V0115P', 'normal', '/dev/hidraw9', true, configuration);
+  t.after(() => controller.disconnect());
+  const snapshot = await controller.connect({ transport: 'usb', devicePath: '/dev/hidraw9' });
+  assert.equal(snapshot.firmware, 'FIR408 V0115P');
+  assert.deepEqual(snapshot.channels[3].linkGroup, { owner: 0, members: [0, 3] });
+  assert.deepEqual(snapshot.channels[11].linkGroup, { owner: 5, members: [5, 11] });
+  assert.equal(snapshot.channels[11].gainWritable, false);
+  await assert.rejects(controller.setGain(11, -6), /read-only/);
+  assert.deepEqual(requests.filter(request => request[3] === 0x27).map(request => request[4]),
+    [3, 5, 8, 11, 13, 15, 17, 19, 22, 24, 26, 28]);
+  assert.ok(requests.every(request => request[3] !== 0x34));
+});
