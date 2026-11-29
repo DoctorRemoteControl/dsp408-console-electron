@@ -639,7 +639,7 @@ export function compactCrossoverLinkAddresses(firmware: Firmware, channel: numbe
 }
 
 export function crossoverLinkAddresses(firmware: Firmware, channel: number): readonly number[] {
-  return firmware === 'DSP408 V0104'
+  return firmware === 'DSP408 V0104' || (firmware === 'FIR408 V0113P' && channel >= FIRST_OUTPUT)
     ? channelLinkAddresses(firmware, channel) : compactCrossoverLinkAddresses(firmware, channel);
 }
 

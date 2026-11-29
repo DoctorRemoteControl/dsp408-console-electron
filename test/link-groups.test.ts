@@ -90,7 +90,8 @@ for (const firmware of ['FIR408 V0113P', 'FIR408 V0115P'] as const) {
     if (firmware === 'FIR408 V0115P') {
       assert.ok(snapshot.channels.every(channel => !channel.gainWritable && !channel.muteWritable));
       await assert.rejects(controller.setGain(11, -6), /read-only/);
-      assert.ok(peer.requests.every(request => request[3] !== 0x34));
+      await assert.rejects(controller.setCrossover(11, 'hp', 1000, 'lr24', '0000000000000000'), /read-only/);
+      assert.ok(peer.requests.every(request => ![0x32, 0x34].includes(request[3])));
     } else {
       assert.deepEqual(peer.requests.filter(request => request[3] === 0x27).map(request => request[4]),
         Array.from({ length: 32 }, (_, index) => index));

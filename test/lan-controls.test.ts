@@ -7,9 +7,13 @@ import { simulatedDsp } from './simulated-dsp.js';
 const out2 = 5;
 const recordStart = 696; // Out2 frequencies end block 0x0d, modes and Q start block 0x0e.
 const initialPair = Buffer.from('aa002c010a0024c8', 'hex');
+const firOutputLinkAddresses = [674, 782, 890, 998, 1106, 1214, 1322, 1430];
+const firOut2Reads = [13, 14, 15, 17, 19, 22, 24, 26, 28].map(block => [0x27, block]);
 
-async function firFixture(t: TestContext, behavior: 'normal' | 'companion-changed' | 'edited-changed' | 'no-ack' | 'no-readback' = 'normal') {
+async function firFixture(t: TestContext,
+  behavior: 'normal' | 'companion-changed' | 'edited-changed' | 'bank-changed' | 'no-ack' | 'no-readback' = 'normal') {
   const pair = Buffer.from(initialPair);
+  const links = [1, 2, 4, 8, 16, 32, 64, 128];
   let delayWord = 6;
   let polarityWord = 0;
   let crossoverWritten = false;
@@ -24,6 +28,10 @@ async function firFixture(t: TestContext, behavior: 'normal' | 'companion-change
       crossoverWritten = true;
       if (behavior === 'companion-changed') pair[6 + (1 - pass)] ^= 0x01;
       if (behavior === 'edited-changed') pair[6 + pass] ^= 0x01;
+      if (behavior === 'bank-changed') {
+        links[6] = 0xC0;
+        links[7] = 0;
+      }
       return behavior === 'no-ack' ? null : response;
     }
     if (request[3] === 0x38) {
@@ -44,6 +52,9 @@ async function firFixture(t: TestContext, behavior: 'normal' | 'companion-change
       const address = recordStart + offset;
       if (Math.floor(address / 50) === block) payload[5 + address % 50] = value;
     }
+    firOutputLinkAddresses.forEach((address, index) => {
+      if (Math.floor(address / 50) === block) payload.writeUInt16LE(links[index], 5 + address % 50);
+    });
     if (block === 2) payload.writeUInt16LE(polarityWord, 5 + 48);
     if (block === 3) payload.writeUInt16LE(delayWord, 5);
     return encodeFrame(payload);
@@ -51,11 +62,11 @@ async function firFixture(t: TestContext, behavior: 'normal' | 'companion-change
   const controller = new DesktopController();
   t.after(async () => { controller.disconnect(); await peer.close(); });
   const state = await controller.connect(peer.target);
-  return { state, controller, pair, requests: peer.requests };
+  return { state, controller, pair, links, requests: peer.requests };
 }
 
 test('reads both crossover passes over LAN without extra startup commands and verifies the retained Q', async t => {
-  const { controller, state, requests, pair } = await firFixture(t);
+  const { controller, state, requests, pair, links } = await firFixture(t);
   assert.equal(requests.length, 70);
   assert.equal(state.channels[0].crossover, null);
   const before = state.channels[out2].crossover;
@@ -68,16 +79,47 @@ test('reads both crossover passes over LAN without extra startup commands and ve
   assert.equal(requests.length, 70);
   await assert.rejects(controller.setCrossover(out2, 'lp', 2000, 'lr24', before.revision), /Q index/i);
   assert.ok(requests.every(request => request[3] !== 0x31));
+  links[6] = 0xC0; // A separate valid link group leaves Out2 independent.
+  links[7] = 0;
   const start = requests.length;
 
   const result = await controller.setCrossover(out2, 'hp', 19.69, 'bs12', before.revision);
   assert.equal(result.status, 'verified');
   assert.equal(result.companionUnchanged, true);
   assert.deepEqual(requests.slice(start).map(request => [...request.subarray(3)]),
-    [[0x27, 13], [0x27, 14], [0x32, out2, 0, 0, 4, 36], [0x27, 13], [0x27, 14]]);
+    [...firOut2Reads, [0x32, out2, 0, 0, 4, 36], ...firOut2Reads]);
   assert.equal(result.snapshot.channels[out2].crossover?.revision, pair.toString('hex'));
   assert.equal(result.snapshot.channels[out2].crossover?.hp.mode, 'bs12');
   assert.deepEqual(result.snapshot.channels[out2].crossover?.lp, before.lp);
+  assert.equal(pair[6], 36);
+});
+
+test('FIR408 LAN refuses linked owners and followers and rejects invalid link banks before sending a crossover setter', async t => {
+  const { controller, state, requests, links } = await firFixture(t);
+  const start = requests.length;
+  links[0] = 3;
+  links[1] = 0;
+  for (const index of [4, 5]) {
+    await assert.rejects(controller.setCrossover(index, 'hp', 1000, 'lr24', state.channels[index].crossover!.revision),
+      /linked channels/i);
+    assert.deepEqual(controller.getSnapshot().channels[index].linkGroup, { owner: 4, members: [4, 5] });
+    assert.equal(controller.getSnapshot().channels[index].crossover?.hp.writable, false);
+  }
+  links[7] = 0x180;
+  await assert.rejects(controller.setCrossover(6, 'lp', 1000, 'lr24', state.channels[6].crossover!.revision), /invalid link/i);
+  assert.equal(controller.getSnapshot().channels[6].linkGroup, null);
+  assert.equal(controller.getSnapshot().channels[6].crossover?.lp.writable, false);
+  assert.ok(requests.slice(start).every(request => request[3] === 0x27));
+  assert.equal(controller.getSnapshot().phase, 'connected');
+});
+
+test('FIR408 LAN ends the session when another output links after the crossover ACK', async t => {
+  const { controller, state, requests } = await firFixture(t, 'bank-changed');
+  const start = requests.length;
+  await assert.rejects(controller.setCrossover(out2, 'hp', 1000, 'lr24', state.channels[out2].crossover!.revision),
+    /could not be verified/i);
+  assert.equal(controller.getSnapshot().phase, 'error');
+  assert.equal(requests.slice(start).filter(request => request[3] === 0x32).length, 1);
 });
 
 test('does not send a crossover write when a companion draft changed, even for hidden Q only', async t => {
@@ -90,7 +132,7 @@ test('does not send a crossover write when a companion draft changed, even for h
   const stale = await controller.setCrossover(out2, 'hp', 2000, 'lr12', before.revision);
   assert.equal(stale.status, 'stale');
   assert.equal(stale.companionUnchanged, false);
-  assert.deepEqual(requests.slice(start).map(request => [...request.subarray(3)]), [[0x27, 13], [0x27, 14]]);
+  assert.deepEqual(requests.slice(start).map(request => [...request.subarray(3)]), firOut2Reads);
   const actual = stale.snapshot.channels[out2].crossover;
   assert.ok(actual);
   assert.equal(actual.revision, pair.toString('hex'));
@@ -137,8 +179,8 @@ for (const behavior of ['no-ack', 'no-readback'] as const) {
       behavior === 'no-ack' ? /did not acknowledge/i : /could not be read back/i);
     assert.equal(controller.getSnapshot().phase, 'error');
     assert.equal(requests.slice(start).filter(request => request[3] === 0x32).length, 1);
-    const reads = requests.slice(start).filter(request => request[3] === 0x27);
-    assert.deepEqual(reads.map(request => request[4]), behavior === 'no-ack' ? [13, 14] : [13, 14, 13, 14]);
+    const reads = requests.slice(start).filter(request => request[3] === 0x27).map(request => [...request.subarray(3)]);
+    assert.deepEqual(reads, behavior === 'no-ack' ? firOut2Reads : [...firOut2Reads, [0x27, 13], [0x27, 14]]);
   });
 }
 

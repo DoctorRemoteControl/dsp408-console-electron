@@ -162,11 +162,11 @@ crossover controls. DSP408 V0104 supports crossover editing on unlinked
 channels. The output comparison lists stored high-pass and low-pass values
 for every physical output. Select an output name to inspect that channel. Unapplied
 crossover edits remain with their original channel and are discarded if the
-underlying DSP record changes. The V0104, DSP204 and DSP206 editors show
+underlying DSP record changes. The V0104, DSP204, DSP206 and FIR408 V0113P editors show
 the owner and peers and lock the filter controls when a group is linked
 or cannot be confirmed. The app checks the complete input or output bank of link words
 before writing and again after the DSP acknowledgment. FIR408 V0113P
-supports crossover editing on the eight outputs.
+supports crossover editing on independent outputs.
 Delay accepts 0 to 680 ms and follows the editors' whole-step conversion at
 96 steps per millisecond. The editor prefills a six-decimal value that preserves
 the current step when applied again.

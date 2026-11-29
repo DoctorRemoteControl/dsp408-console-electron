@@ -110,14 +110,17 @@ async function checkMini(language) {
 app.whenReady().then(async () => {
   const window = new BrowserWindow({ show: false, webPreferences: { partition: "settings-test", preload: path.join(__dirname, "../dist/src/preload.js") } });
   await window.loadFile(path.join(__dirname, "../ui/index.html"));
-  await window.webContents.executeJavaScript("pollSnapshot()");
-  const result = await window.webContents.executeJavaScript(`(${checkCrossover})()`);
-  assert.deepEqual(result.outputs, names.slice(4));
-  assert.match(result.owner[0], /Out2.*owner.*Out3/);
-  assert.match(result.owner[1], /independent/);
-  assert.equal(result.owner[2] && result.peer && result.unknown[1] && result.stale, true);
-  assert.match(result.unknown[0], /not confirmed/);
-  assert.deepEqual(result.draft, ["125", true, "Linkwitz–Riley 24 dB/oct · 1000.00 Hz"]);
+  for (const firmware of ["DSP408 V0104", "FIR408 V0113P"]) {
+    snapshot = { ...snapshot, firmware };
+    await window.webContents.executeJavaScript("pollSnapshot()");
+    const result = await window.webContents.executeJavaScript(`(${checkCrossover})()`);
+    assert.deepEqual(result.outputs, names.slice(4));
+    assert.match(result.owner[0], /Out2.*owner.*Out3/);
+    assert.match(result.owner[1], /independent/);
+    assert.equal(result.owner[2] && result.peer && result.unknown[1] && result.stale, true);
+    assert.match(result.unknown[0], /not confirmed/);
+    assert.deepEqual(result.draft, ["125", true, "Linkwitz–Riley 24 dB/oct · 1000.00 Hz"]);
+  }
   for (const [language, firmware] of [["en", "4x4MINI V010"], ["de", "4x4MINIPRO V010"]]) {
     snapshot = { ...snapshot, transport: "usb", firmware, channels: names.slice(0, 8).map((name, index) => ({name, index})) };
     const view = await window.webContents.executeJavaScript(`(${checkMini})("${language}")`);

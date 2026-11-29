@@ -95,6 +95,7 @@ function supportsChannelSettings(source) {
 
 function crossoverLinkLocked(channel, source = snapshot) {
   const guarded = source.firmware === "DSP408 V0104" ||
+    (source.firmware === "FIR408 V0113P" && channel?.index >= 4) ||
     (source.transport === "tcp" && compactClassicFirmwares.has(source.firmware));
   const group = channel?.linkGroup;
   return guarded && !(group?.owner === channel?.index && group?.members.length === 1 && group.members[0] === channel.index);
