@@ -160,6 +160,8 @@ function checkDynamicsRevision(revision: string, size: number, setting: 'gate' |
   }
 }
 
+const STALE_SCALAR = 'The channel settings changed. Review the stored values before applying.';
+
 export class DesktopController {
   private live: Session | null = null;
   private state = offline('disconnected');
@@ -213,30 +215,30 @@ export class DesktopController {
     return this.state;
   }
 
-  async setGain(index: number, value: number): Promise<Snapshot> {
+  async setGain(index: number, value: number, baseline?: number): Promise<Snapshot> {
     const session = this.readySession(true, 'scalar');
-    if (supportsCompactScalars(session.firmware)) return this.applyCompactScalar(session, index, 'gain', value);
+    if (supportsCompactScalars(session.firmware)) return this.applyCompactScalar(session, index, 'gain', value, baseline);
     const command = gainWrite(session.firmware, index, value);
-    return this.apply(session, index, 'gain', command.payload, command.normalized);
+    return this.apply(session, index, 'gain', command.payload, command.normalized, baseline);
   }
 
-  async setMute(index: number, value: boolean): Promise<Snapshot> {
+  async setMute(index: number, value: boolean, baseline?: boolean): Promise<Snapshot> {
     const session = this.readySession(true, 'scalar');
-    if (supportsCompactScalars(session.firmware)) return this.applyCompactScalar(session, index, 'mute', value);
-    return this.apply(session, index, 'mute', muteWrite(session.firmware, index, value), value);
+    if (supportsCompactScalars(session.firmware)) return this.applyCompactScalar(session, index, 'mute', value, baseline);
+    return this.apply(session, index, 'mute', muteWrite(session.firmware, index, value), value, baseline);
   }
 
-  async setDelay(index: number, value: number): Promise<Snapshot> {
+  async setDelay(index: number, value: number, baseline?: number): Promise<Snapshot> {
     const session = this.lanSession(true, 'scalar');
-    if (supportsCompactScalars(session.firmware)) return this.applyCompactScalar(session, index, 'delay', value);
+    if (supportsCompactScalars(session.firmware)) return this.applyCompactScalar(session, index, 'delay', value, baseline);
     const command = delayWrite(index, value);
-    return this.applyTiming(session, index, 'delayMs', command.payload, command.raw);
+    return this.applyTiming(session, index, 'delayMs', command.payload, command.raw, baseline);
   }
 
-  async setPolarity(index: number, value: boolean): Promise<Snapshot> {
+  async setPolarity(index: number, value: boolean, baseline?: boolean): Promise<Snapshot> {
     const session = this.lanSession();
     const command = polarityWrite(index, value);
-    return this.applyTiming(session, index, 'polarityInverted', command.payload, command.raw);
+    return this.applyTiming(session, index, 'polarityInverted', command.payload, command.raw, baseline);
   }
 
   async setChannelName(index: number, name: string, expectedRevision: string): Promise<ChannelNameEditResult> {
@@ -444,7 +446,9 @@ export class DesktopController {
         configHash: configurationHash(bytes), recoverySignature: linkRecoverySignature(edit, session.firmware, bytes),
         firTaps: verifyLinkFirBudget(edit, session.firmware, bytes),
       };
+      session.linkRecovery = undefined;
       session.linkPreview = structuredClone(plan);
+      this.updateSnapshot(session, this.state.message);
       return plan;
     });
   }
@@ -643,18 +647,18 @@ export class DesktopController {
     });
   }
 
-  async setTestToneSource(source: TestToneSource): Promise<Snapshot> {
+  async setTestToneSource(source: TestToneSource, baseline?: readonly number[]): Promise<Snapshot> {
     if (!Number.isInteger(source) || source < 0 || source > 3) {
       throw new RangeError('Test-tone source must be an integer from 0 to 3.');
     }
-    return this.applyTestTone(this.testToneSession(true), source);
+    return this.applyTestTone(this.testToneSession(true), source, undefined, baseline);
   }
 
-  async setTestToneSine(selector: number): Promise<Snapshot> {
+  async setTestToneSine(selector: number, baseline?: readonly number[]): Promise<Snapshot> {
     if (testToneSineFrequency(selector) === null) {
       throw new RangeError('Test-tone sine selector must be an integer from 0 to 30.');
     }
-    return this.applyTestTone(this.testToneSession(true), 3, selector);
+    return this.applyTestTone(this.testToneSession(true), 3, selector, baseline);
   }
 
   async getLimiters(): Promise<(LimiterState | null)[]> {
@@ -1149,7 +1153,7 @@ export class DesktopController {
   }
 
   private async applyCompactScalar(
-    session: ReadySession, index: number, parameter: CompactScalar, value: number | boolean,
+    session: ReadySession, index: number, parameter: CompactScalar, value: number | boolean, expectedBefore?: number | boolean,
   ): Promise<Snapshot> {
     const firmware = session.firmware;
     if (!supportsCompactScalars(firmware)) throw new Error('Unavailable compact scalar control.');
@@ -1157,6 +1161,7 @@ export class DesktopController {
     return this.enqueue(session, async () => {
       const state = decodeCompactScalars(firmware, index, session.blocks);
       const valueBefore = parameter === 'gain' ? state.gainDb : parameter === 'mute' ? state.muted : state.delayMs;
+      if (expectedBefore !== undefined && expectedBefore !== valueBefore) throw new Error(STALE_SCALAR);
       const baseline = operation.record(session.blocks);
       if (valueBefore === null || !baseline) throw new Error('No reliable starting value is available for this channel.');
       const readCurrent = () => this.readConfigurationBlocks(session, operation.blocks);
@@ -1172,7 +1177,7 @@ export class DesktopController {
       const record = operation.record(before);
       for (const [block, bytes] of before) session.blocks.set(block, bytes);
       if (!record || !baseline.equals(record)) {
-        const message = 'The channel settings changed. Review the stored values before applying.';
+        const message = STALE_SCALAR;
         this.updateSnapshot(session, message);
         throw new Error(message);
       }
@@ -1195,12 +1200,22 @@ export class DesktopController {
   }
 
   private async apply(session: ReadySession, index: number, parameter: 'gain' | 'mute',
-    payload: Buffer, expected: number | boolean): Promise<Snapshot> {
+    payload: Buffer, expected: number | boolean, baseline?: number | boolean): Promise<Snapshot> {
     if (!permitsWrite(session, index, parameter)) {
       throw new Error(session.transport.usbOut8GainAuthorized ? USB_WRITE_SCOPE : 'DSP settings are read-only over USB.');
     }
     const block = parameterBlock(session.firmware, index, parameter);
     return this.enqueue(session, async () => {
+      if (baseline !== undefined) {
+        const data = await this.readBlock(session.transport, session.firmware, block);
+        this.assertActive(session);
+        session.blocks.set(block, data);
+        const actual = decodeChannelSettings(session.firmware, index, session.blocks);
+        if ((parameter === 'gain' ? actual.gainDb : actual.muted) !== baseline) {
+          this.updateSnapshot(session, STALE_SCALAR);
+          throw new Error(STALE_SCALAR);
+        }
+      }
       const channel = this.state.channels[index];
       if ((parameter === 'gain' ? channel.gainDb : channel.muted) === null) {
         throw new Error('No reliable starting value is available for this channel.');
@@ -1257,10 +1272,20 @@ export class DesktopController {
   }
 
   private async applyTiming(
-    session: ReadySession, index: number, field: TimingField, payload: Buffer, expected: number,
+    session: ReadySession, index: number, field: TimingField, payload: Buffer, expected: number, baseline?: number | boolean,
   ): Promise<Snapshot> {
     const { block, offset } = timingLocation(session.firmware, index, field);
     return this.enqueue(session, async () => {
+      if (baseline !== undefined) {
+        const data = await this.readBlock(session.transport, session.firmware, block);
+        this.assertActive(session);
+        const actual = decodeChannelTiming(session.firmware, index, new Map([[block, data]]))[field];
+        if (actual !== baseline) {
+          session.timing[index] = { ...session.timing[index], [field]: actual };
+          this.updateSnapshot(session, STALE_SCALAR);
+          throw new Error(STALE_SCALAR);
+        }
+      }
       if (session.timing[index]?.[field] == null) {
         throw new Error('No reliable starting value is available for this channel.');
       }
@@ -1350,18 +1375,24 @@ export class DesktopController {
     return decodeTestTone(session.firmware, bytes);
   }
 
-  private async applyTestTone(session: TestToneWriteSession, source: TestToneSource, explicitSelector?: number): Promise<Snapshot> {
+  private async applyTestTone(session: TestToneWriteSession, source: TestToneSource, explicitSelector?: number,
+    baseline?: readonly number[]): Promise<Snapshot> {
     return this.enqueue(session, async () => {
       let selector = explicitSelector;
-      if (selector === undefined) {
+      if (selector === undefined || baseline !== undefined) {
         const before = await this.readStoredConfiguration(session, 'test tone', () => this.readTestTone(session));
         this.assertActive(session);
-        if (before.sineFrequencyHz === null && source !== 0) {
+        if (baseline !== undefined && (baseline.length !== 2 || baseline[0] !== before.sourceRaw || baseline[1] !== before.sineSelectorRaw)) {
+          session.testTone = before;
+          this.updateSnapshot(session, STALE_SCALAR);
+          throw new Error(STALE_SCALAR);
+        }
+        if (selector === undefined && before.sineFrequencyHz === null && source !== 0) {
           session.testTone = before;
           this.updateSnapshot(session, this.state.message);
           throw new Error('The stored test-tone sine selector is outside the known range.');
         }
-        selector = before.sineFrequencyHz === null ? 0 : before.sineSelectorRaw;
+        selector ??= before.sineFrequencyHz === null ? 0 : before.sineSelectorRaw;
       }
 
       session.testTone = null;

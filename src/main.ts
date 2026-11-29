@@ -19,13 +19,21 @@ if (app.getPath('userData') === join(appData, app.getName())) {
 }
 
 const controller = new DesktopController();
-const page = join(app.getAppPath(), 'ui', 'index.html');
-const pageUrl = pathToFileURL(page).href;
+const page = join(app.getAppPath(), 'console', 'index.html');
+const pageUrl = pathToFileURL(page);
+function isConsoleUrl(value: string | undefined): boolean {
+  if (!value) return false;
+  const url = new URL(value);
+  return url.protocol === pageUrl.protocol && url.host === pageUrl.host && url.pathname === pageUrl.pathname &&
+    url.searchParams.get('host') === 'desktop' &&
+    [...url.searchParams.keys()].every(key => key === 'host' || key === 'lang') &&
+    (!url.searchParams.has('lang') || ['en', 'de'].includes(url.searchParams.get('lang')!));
+}
 let window: BrowserWindow | null = null;
 
 function requireAppWindow(event: IpcMainInvokeEvent): BrowserWindow {
-  if (!window || event.sender !== window.webContents || event.senderFrame?.url !== pageUrl ||
-      event.senderFrame.parent) {
+  if (!window || event.sender !== window.webContents || !isConsoleUrl(event.senderFrame?.url) ||
+      event.senderFrame?.parent) {
     throw new Error('This request does not belong to the controller window.');
   }
   return window;
@@ -90,21 +98,21 @@ function registerHandlers(): void {
       return selection.filePath;
     });
   });
-  ipcMain.handle('dsp:gain', (event, index: number, value: number) => {
+  ipcMain.handle('dsp:gain', (event, index: number, value: number, baseline?: number) => {
     requireAppWindow(event);
-    return controller.setGain(index, value);
+    return controller.setGain(index, value, baseline);
   });
-  ipcMain.handle('dsp:mute', (event, index: number, value: boolean) => {
+  ipcMain.handle('dsp:mute', (event, index: number, value: boolean, baseline?: boolean) => {
     requireAppWindow(event);
-    return controller.setMute(index, value);
+    return controller.setMute(index, value, baseline);
   });
-  ipcMain.handle('dsp:delay', (event, index: number, value: number) => {
+  ipcMain.handle('dsp:delay', (event, index: number, value: number, baseline?: number) => {
     requireAppWindow(event);
-    return controller.setDelay(index, value);
+    return controller.setDelay(index, value, baseline);
   });
-  ipcMain.handle('dsp:polarity', (event, index: number, value: boolean) => {
+  ipcMain.handle('dsp:polarity', (event, index: number, value: boolean, baseline?: boolean) => {
     requireAppWindow(event);
-    return controller.setPolarity(index, value);
+    return controller.setPolarity(index, value, baseline);
   });
   ipcMain.handle('dsp:presets', event => {
     requireAppWindow(event);
@@ -126,13 +134,13 @@ function registerHandlers(): void {
     requireAppWindow(event);
     return controller.getTestTone();
   });
-  ipcMain.handle('dsp:test-tone-source', (event, source: TestToneSource) => {
+  ipcMain.handle('dsp:test-tone-source', (event, source: TestToneSource, baseline?: readonly number[]) => {
     requireAppWindow(event);
-    return controller.setTestToneSource(source);
+    return controller.setTestToneSource(source, baseline);
   });
-  ipcMain.handle('dsp:test-tone-sine', (event, selector: number) => {
+  ipcMain.handle('dsp:test-tone-sine', (event, selector: number, baseline?: readonly number[]) => {
     requireAppWindow(event);
-    return controller.setTestToneSine(selector);
+    return controller.setTestToneSine(selector, baseline);
   });
   ipcMain.handle('dsp:limiters', event => {
     requireAppWindow(event);
@@ -210,8 +218,15 @@ async function openWindow(): Promise<void> {
     },
   });
   window = created;
+  created.webContents.session.webRequest.onHeadersReceived({ urls: ['file://*/*'] }, (details, callback) => {
+    callback({ responseHeaders: { ...details.responseHeaders, 'Content-Security-Policy': [
+      "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'none'; object-src 'none'; frame-src 'none'",
+    ] } });
+  });
   created.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  created.webContents.on('will-navigate', event => event.preventDefault());
+  created.webContents.on('will-navigate', event => {
+    if (!isConsoleUrl(event.url)) event.preventDefault();
+  });
   created.webContents.session.setPermissionRequestHandler((_page, _permission, callback) => callback(false));
   created.webContents.on('render-process-gone', () => controller.disconnect());
   created.on('closed', () => {
@@ -221,7 +236,7 @@ async function openWindow(): Promise<void> {
     }
   });
   created.once('ready-to-show', () => created.show());
-  await created.loadFile(page);
+  await created.loadFile(page, { query: { host: 'desktop' } });
 }
 
 function showController(): void {

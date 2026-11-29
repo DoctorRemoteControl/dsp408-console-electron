@@ -3,7 +3,11 @@
 The Electron edition of DSP408 Console provides live meters, settings reads
 and firmware-specific edits for t.racks DSP processors. It connects directly
 over Ethernet or USB HID on Linux and Windows x64. The interface remembers
-your choice of English or German. [Tkinter edition for Linux](https://github.com/DoctorRemoteControl/dsp408-console-tkinter)
+your choice of English or German. [Python browser edition for Linux](https://github.com/DoctorRemoteControl/dsp408-console-tkinter)
+
+The window loads the bundled shared DSP console. The main process owns the Ethernet
+and USB connections, including Windows HID, and the renderer accesses them through
+the sandboxed preload. An installed copy works offline.
 
 ## Run from source
 
@@ -22,16 +26,14 @@ npm start
 
 - **Ethernet**. Enter the DSP's address and select **Connect**. The default
   TCP port is `9761`. The app connects without sending a device PIN.
-- **USB**. Plug in the DSP, select **USB**, use **Refresh USB devices**, then
+- **USB**. Plug in the DSP, select **USB**, use **Refresh devices**, then
   select the device and **Connect**. On Linux, follow the [device access
   instructions](#linux-usb). Windows x64 uses the bundled HIDAPI backend.
 
 Use one active controller session per DSP.
 
 For a 4x4 Mini or Mini Pro V010, connect in **USB** mode on Linux or Windows
-x64. The meter view shows four inputs and four outputs. Open **Channel
-settings** for settings readback and **Change link group** for checked link
-edits. Open **Presets** to read the directory. To try preset recall and store
+x64. The meter view shows four inputs and four outputs. Use **Channel** for settings readback and **Diagnostics** for channel links and presets. To try preset recall and store
 offline, disconnect and open **Mini preset simulation**.
 [Mini USB settings](#mini-and-mini-pro-over-usb) · [Mini preset simulation](#mini-preset-simulation)
 
@@ -118,14 +120,13 @@ from the directory names and occupancy for U01–U30, with F00 as the factory sl
 ## Mini preset simulation
 
 Mini preset recall and store are available only in the offline simulator.
-While disconnected, open **Mini preset simulation** and choose a firmware
-identity. The active slot and live name appear above the directory. F00
+In **Device connection**, choose **Simulator**, select a firmware identity, and connect. Open **Presets** or the preset section of **Diagnostics**. The active slot and live name appear above the directory. F00
 recalls factory settings. U01 and U30 start with distinct stored settings.
 Select an occupied slot to load it, or select any user slot to save. For an occupied destination,
 confirm the displayed slot and previous name. The original editors use the Windows
 ANSI code page. The simulation uses Windows-1252 and accepts 0–14 printable
 bytes, including accented letters and the euro sign. Short names are padded with spaces.
-Toggle **Mute Out1**, save to U02, load F00, then load U02 to compare the
+Mute **Out1** in **Overview**, save to U02, load F00, then load U02 to compare the
 readback. Each model keeps its own simulated presets until the app closes.
 
 The embedded working image and three preset images come from offline runs of
@@ -378,6 +379,15 @@ The Windows package can be cross-built on Linux.
 
 ## Verify
 
+The tracked files in `console/` come from the shared `dsp408-console-ui` repository.
+The Electron adapter translates their requests to native IPC. To update the snapshot,
+run the exporter from a checkout of the desired UI revision.
+
+```sh
+python3 /path/to/dsp408-console-ui/tools/export_console.py ./console --ref REVISION
+python3 /path/to/dsp408-console-ui/tools/export_console.py ./console --ref REVISION --check
+```
+
 Run `npm test` from the project directory. On Linux, the renderer smoke
 tests use Xvfb and `xauth` to supply a display. Clearing
 `ELECTRON_RUN_AS_NODE` lets Electron open a window from an IDE terminal.
@@ -386,6 +396,9 @@ tests use Xvfb and `xauth` to supply a display. Clearing
 npm test
 env -u ELECTRON_RUN_AS_NODE xvfb-run -a npx electron test/renderer-mini-simulation.cjs
 env -u ELECTRON_RUN_AS_NODE xvfb-run -a npx electron test/renderer-link-edit.cjs
+# With playwright-core on NODE_PATH, exercise the normal or packaged window.
+xvfb-run -a node test/shared-window.cjs
+xvfb-run -a node test/shared-window.cjs "$PWD/release/DSP408-Controller-linux-x64/DSP408-Controller"
 ```
 
 The tests cover reference frames, firmware-specific decoding, simulated
