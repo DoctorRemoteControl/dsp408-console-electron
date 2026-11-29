@@ -6,7 +6,7 @@ import { DesktopController } from './controller.js';
 import { exportFirCoefficients } from './fir-export.js';
 import { listUsbDevices } from './usb-transport.js';
 import type {
-  CompressorValues, ConnectionTarget, CrossoverPass, FirGeneratorValues, FirMode, GateValues, LimiterValues, PeqValues,
+  CompressorValues, ConnectionTarget, CrossoverPass, FirGeneratorValues, FirMode, GateValues, LimiterValues, PeqValues, TestToneSource,
 } from './types.js';
 
 const appData = app.getPath('appData');
@@ -108,6 +108,18 @@ function registerHandlers(): void {
   ipcMain.handle('dsp:preset-store', (event, slot: number, name: string, revision: string, overwrite: boolean) => {
     requireAppWindow(event);
     return controller.storePreset(slot, name, revision, overwrite);
+  });
+  ipcMain.handle('dsp:test-tone', event => {
+    requireAppWindow(event);
+    return controller.getTestTone();
+  });
+  ipcMain.handle('dsp:test-tone-source', (event, source: TestToneSource) => {
+    requireAppWindow(event);
+    return controller.setTestToneSource(source);
+  });
+  ipcMain.handle('dsp:test-tone-sine', (event, selector: number) => {
+    requireAppWindow(event);
+    return controller.setTestToneSine(selector);
   });
   ipcMain.handle('dsp:limiters', event => {
     requireAppWindow(event);

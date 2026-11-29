@@ -36,7 +36,7 @@ let dbFormat;
 let inputFormat;
 let delayFormat;
 
-let snapshot = { phase: "disconnected", firmware: null, activePreset: null, transport: null, channels: [], message: null, awaitingFreshMeters: false };
+let snapshot = { phase: "disconnected", firmware: null, activePreset: null, testTone: null, transport: null, channels: [], message: null, awaitingFreshMeters: false };
 let usbDevices = [];
 let usbDevicePath = "";
 let usbSelectionLost = false;
@@ -169,6 +169,27 @@ function canWrite() {
   return Boolean(api && !activeCommand && !readError && !snapshot.awaitingFreshMeters && settingsAvailable());
 }
 
+function compactScalarControls(source = snapshot) {
+  return source.phase === "connected" && source.transport === "tcp" && compactClassicFirmwares.has(source.firmware)
+    && source.channels.some(channel => channel.gainDb != null || channel.muted != null || channel.delayMs != null);
+}
+
+function canWriteScalar() {
+  return canWrite() || (Boolean(api) && compactScalarControls() && !activeCommand && !readError && !snapshot.awaitingFreshMeters);
+}
+
+function compactDynamicsControls() {
+  return snapshot.phase === "connected" && snapshot.transport === "tcp" && compactClassicFirmwares.has(snapshot.firmware);
+}
+
+function dynamicsControls() {
+  return settingsAvailable() || compactDynamicsControls();
+}
+
+function canWriteDynamics() {
+  return Boolean(api && !activeCommand && !readError && !snapshot.awaitingFreshMeters && dynamicsControls());
+}
+
 function canSelectConnection() {
   return Boolean(api && !activeCommand && (snapshot.phase === "disconnected" || snapshot.phase === "error"));
 }
@@ -246,8 +267,9 @@ function renderChannel(card, channel, writeReady, showTiming, showMeters) {
   setText(card.limiter, mini ? "Comp/Lim" : "Lim");
   const indicator = mini ? "miniDynamics" : classic ? "panelLimit" : "limiter";
   setIndicator(card.limiter, indicator, showMeters ? limit : null);
-  card.controls.hidden = mini || compact;
-  card.timing.hidden = !showTiming || mini || compact;
+  card.controls.hidden = mini || (compact && !compactScalarControls());
+  card.timing.hidden = !showTiming || mini || (compact && !compactScalarControls());
+  card.polarity.parentElement.hidden = compact;
   setText(card.delay, Number.isFinite(channel?.delayMs) ? delayFormat.format(channel.delayMs) + " ms" : "—");
   const polarity = channel?.polarityInverted;
   const polarityText = typeof polarity === "boolean" ? translate(polarity ? "polarityInverted" : "polarityNormal") : "—";
@@ -340,7 +362,10 @@ function render() {
   }
   usbCapability.hidden = !showValues || (snapshot.transport !== "usb" && !meterOnly());
   if (!usbCapability.hidden) {
-    const key = meterOnly() ? "meterOnly" : snapshotChannel(11)?.gainWritable ? "usbFirGainOnly" : "usbReadOnly";
+    const compactLan = snapshot.transport === "tcp" && compactClassicFirmwares.has(snapshot.firmware)
+      && snapshot.channels.some(channel => channel.crossover);
+    const key = compactScalarControls() ? "meterCompactControls" : compactLan ? "meterCrossover" : meterOnly() ? "meterOnly"
+      : snapshotChannel(11)?.gainWritable ? "usbFirGainOnly" : "usbReadOnly";
     setText(usbCapability, translate(key));
   }
   const writeReady = canWrite();
@@ -354,10 +379,11 @@ function render() {
   renderFirGenerators(status);
   renderFirExport(status);
   renderPresets(status);
+  renderTestTone(status);
   for (const card of cards) {
     const channel = showValues ? snapshotChannel(card.index) : undefined;
     card.article.hidden = showValues && !channel;
-    if (!card.article.hidden) renderChannel(card, channel, writeReady, showValues, showMeters);
+    if (!card.article.hidden) renderChannel(card, channel, canWriteScalar(), showValues, showMeters);
   }
 }
 
@@ -381,7 +407,8 @@ function returnsSettingReadback(command) {
 }
 
 function isWriteCommand(command) {
-  return command?.field !== undefined || returnsSettingReadback(command);
+  return command?.field !== undefined || command?.kind === "testTone" && command.action === "write" ||
+    returnsSettingReadback(command);
 }
 
 function mayPoll() {
@@ -476,11 +503,18 @@ async function runCommand(command, request, confirm) {
     const outcome = crossover ? { ...command, status: result.status, companionUnchanged: result.companionUnchanged } : null;
     updateSnapshot(latest, outcome);
     const tone = outcome && outcome.status !== "verified" ? "error" : "success";
-    feedback = { tone, settings: command.settings, text: confirm(latest, outcome?.status) };
+    feedback = { tone, settings: command.settings, testTone: command.kind === "testTone" ? command.action : undefined, text: confirm(latest, outcome?.status) };
   } catch (error) {
     if (activeCommand !== command) return;
     if (returnsSettingReadback(command) && snapshot.phase !== "connected") return;
     if (command.kind === "firExport" && !supportsFirExport()) return;
+
+    if (command.kind === "testTone") {
+      const latest = await api.getSnapshot().catch(() => null);
+      if (activeCommand !== command) return;
+      if (latest) updateSnapshot(latest);
+      else snapshot = { ...snapshot, testTone: null };
+    }
 
     rescanUsb ||= command.kind === "connect";
     if (command.field !== undefined && !snapshot.awaitingFreshMeters) {
@@ -510,7 +544,9 @@ async function runCommand(command, request, confirm) {
       firMode: command.kind === "firMode",
       firGenerator: command.kind === "firGenerator",
       firExport: command.kind === "firExport",
-      text: () => `${translate(command.failure, command.variables)} ${localizeDiagnostic(detail, language)}`,
+      testTone: command.kind === "testTone" ? command.action : undefined,
+      text: command.kind === "testTone" ? () => localizeDiagnostic(detail, language)
+        : () => `${translate(command.failure, command.variables)} ${localizeDiagnostic(detail, language)}`,
     };
   } finally {
     if (activeCommand === command) {
@@ -643,7 +679,7 @@ function createChannel(id, index) {
     setDraft(card, true);
     card.gainField.removeAttribute("aria-invalid");
     const channel = snapshotChannel(index);
-    card.applyButton.disabled = !canWrite() || !channel?.gainWritable || !Number.isFinite(channel.gainDb);
+    card.applyButton.disabled = !canWriteScalar() || !channel?.gainWritable || !Number.isFinite(channel.gainDb);
   });
   card.gainField.addEventListener("blur", () => {
     if (!card.draft && !readError && snapshot.phase === "connected") {

@@ -12,6 +12,7 @@ function reply(command: number, data: Uint8Array = Buffer.alloc(0)): Buffer {
 
 export function simulatedResponses(firmware: Firmware, behavior: Behavior = 'normal') {
   const fir = firmware === 'FIR408 V0113P';
+  const compact = ['DSP204 V0104', 'DSP204 V0104P', 'DSP206 V0104', 'DSP206 V0104P'].includes(firmware);
   const out8 = Buffer.alloc(fir ? 50 : 48);
   const gainOffset = fir ? 24 : 0;
   const muteOffset = fir ? 34 : 10;
@@ -45,9 +46,10 @@ export function simulatedResponses(firmware: Firmware, behavior: Behavior = 'nor
         if (behavior === 'missing-live-meter' && ++meterRequests === 2) return null;
         return reply(command, Buffer.alloc(fir ? 42 : 38));
       case 0x30: case 0x31: case 0x32: case 0x33: case 0x36: case 0x38: case 0x3a: case 0x3d: case 0x3e: case 0x3f:
-      case 0x41: case 0x4b: case 0x4c:
+      case 0x39: case 0x41: case 0x4b: case 0x4c:
         return reply(1);
       case 0x34:
+        if (compact) return reply(1);
         if (arg !== 11) throw new Error('The fixture has only Out8 gain.');
         wrote = true;
         if (behavior === 'normal' || behavior === 'no-readback') {
@@ -55,6 +57,7 @@ export function simulatedResponses(firmware: Firmware, behavior: Behavior = 'nor
         }
         return behavior === 'no-ack' ? null : reply(1);
       case 0x35:
+        if (compact) return reply(1);
         if (arg !== 11) throw new Error('The fixture has only Out8 mute.');
         out8[muteOffset] = request[5] ? 0x80 : 0;
         return reply(1);

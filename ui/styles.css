@@ -655,7 +655,8 @@ meter[data-band="clip"]::-webkit-meter-optimum-value {
 #gate-dialog,
 #compressor-dialog,
 #fir-generator-dialog,
-#fir-export-dialog {
+#fir-export-dialog,
+#test-tone-dialog {
   --accent: var(--mint);
   width: min(42rem, calc(100% - 1.5rem));
   max-height: calc(100% - 1.5rem);
@@ -675,7 +676,8 @@ meter[data-band="clip"]::-webkit-meter-optimum-value {
 #gate-dialog::backdrop,
 #compressor-dialog::backdrop,
 #fir-generator-dialog::backdrop,
-#fir-export-dialog::backdrop {
+#fir-export-dialog::backdrop,
+#test-tone-dialog::backdrop {
   background: #050906b3;
 }
 
@@ -700,7 +702,7 @@ meter[data-band="clip"]::-webkit-meter-optimum-value {
   width: 100%;
 }
 
-.settings-timing {
+.settings-timing:not([hidden]) {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.625rem;
@@ -781,7 +783,7 @@ meter[data-band="clip"]::-webkit-meter-optimum-value {
     margin-inline-start: auto;
   }
 
-  .settings-timing {
+  .settings-timing:not([hidden]) {
     grid-template-columns: minmax(0, 1fr);
     gap: 0;
   }
@@ -992,6 +994,11 @@ meter[data-band="clip"]::-webkit-meter-optimum-value {
   color: var(--accent);
 }
 
+#matrix-table [hidden],
+#matrix-route-options [hidden] {
+  display: none;
+}
+
 #matrix-table td {
   white-space: nowrap;
 }
@@ -1092,7 +1099,8 @@ meter[data-band="clip"]::-webkit-meter-optimum-value {
   column-gap: 0.75rem;
 }
 
-#open-presets {
+#open-presets,
+#open-test-tone {
   min-height: 1.875rem;
   margin-top: 0.5rem;
   margin-inline-start: auto;
@@ -1452,6 +1460,11 @@ meter[data-band="clip"]::-webkit-meter-optimum-value {
   display: none;
 }
 
-#fir-export-dialog {
+#fir-export-dialog,
+#test-tone-dialog {
   width: min(30rem, calc(100% - 1.5rem));
+}
+
+#test-tone-form[hidden] {
+  display: none;
 }

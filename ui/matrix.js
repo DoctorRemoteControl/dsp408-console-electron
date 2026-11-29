@@ -6,6 +6,7 @@ const matrixClose = document.querySelector("#close-matrix");
 const matrixRefresh = document.querySelector("#matrix-refresh");
 const matrixStatus = document.querySelector("#matrix-status");
 const matrixReadOnly = document.querySelector("#matrix-read-only");
+const matrixInvalidRows = document.querySelector("#matrix-invalid-rows");
 const matrixTable = document.querySelector("#matrix-table");
 const matrixInputHeaders = [...matrixTable.querySelectorAll("[data-matrix-input]")];
 const matrixRouteEditor = document.querySelector("#matrix-route-editor");
@@ -74,8 +75,17 @@ function makeMatrixCheckbox(index) {
 const matrixTableRows = Array.from({ length: matrixOutputCount }, (_, slot) => makeMatrixRow(matrixFirstOutput + slot));
 const matrixRouteFields = Array.from({ length: matrixInputCount }, (_, index) => makeMatrixCheckbox(index));
 
+function compactMatrix() {
+  return compactClassicFirmwares.has(snapshot.firmware);
+}
+
+function activeMatrixInputCount() {
+  return compactMatrix() ? 2 : matrixInputCount;
+}
+
 function supportsMatrix() {
-  return typeof api?.getMatrix === "function" && settingsAvailable()
+  const compactLan = snapshot.phase === "connected" && snapshot.transport === "tcp" && compactMatrix();
+  return typeof api?.getMatrix === "function" && (settingsAvailable() || compactLan)
     && (snapshot.transport === "tcp" || snapshot.transport === "usb");
 }
 
@@ -122,7 +132,8 @@ async function loadMatrix() {
   try {
     const readback = await api.getMatrix();
     if (!matrixViewCurrent(epoch)) return;
-    matrixRows = Array.from({ length: matrixOutputCount }, (_, slot) =>
+    const outputCount = snapshot.channels.filter(channel => channel.index >= matrixFirstOutput).length;
+    matrixRows = Array.from({ length: outputCount }, (_, slot) =>
       readback[slot]?.index === matrixFirstOutput + slot ? readback[slot] : null);
     if (!matrixRow()) matrixOutputIndex = matrixRows.find(Boolean)?.index ?? matrixFirstOutput;
   } catch (error) {
@@ -148,9 +159,15 @@ function routeEnabled(mask, input) {
 }
 
 function renderMatrixTable() {
-  for (const [input, heading] of matrixInputHeaders.entries()) setText(heading, matrixChannelLabel(input));
+  const inputCount = activeMatrixInputCount();
+  for (const [input, heading] of matrixInputHeaders.entries()) {
+    heading.hidden = input >= inputCount;
+    setText(heading, matrixChannelLabel(input));
+  }
 
   for (const [slot, { row, button, cells }] of matrixTableRows.entries()) {
+    row.hidden = slot >= matrixRows.length;
+    if (row.hidden) continue;
     const index = slot + matrixFirstOutput;
     const data = matrixRows[slot];
     const selected = Boolean(data && index === matrixOutputIndex);
@@ -159,6 +176,8 @@ function renderMatrixTable() {
     button.disabled = !data || Boolean(activeCommand);
     button.setAttribute("aria-pressed", String(selected));
     for (const [input, { cell, state, gain }] of cells.entries()) {
+      cell.hidden = input >= inputCount;
+      if (cell.hidden) continue;
       const enabled = Boolean(data && routeEnabled(data.mask, input));
       cell.dataset.state = !data ? "unavailable" : enabled ? "enabled" : "disabled";
       setText(state, !data ? "—" : translate(enabled ? "matrixEnabled" : "matrixDisabled"));
@@ -168,14 +187,17 @@ function renderMatrixTable() {
 }
 
 function renderMatrixInputs() {
-  const labels = matrixRouteFields.map((_, index) => matrixChannelLabel(index));
-  if (labels.every((label, index) => matrixGainInput.options[index]?.text === label)) return;
+  const labels = matrixRouteFields.slice(0, activeMatrixInputCount()).map((_, index) => matrixChannelLabel(index));
+  if (matrixInputIndex >= labels.length) matrixInputIndex = 0;
+  if (labels.length === matrixGainInput.options.length &&
+      labels.every((label, index) => matrixGainInput.options[index].text === label)) return;
   matrixGainInput.replaceChildren(...labels.map((label, index) => new Option(label, String(index))));
   matrixGainInput.value = String(matrixInputIndex);
 }
 
 function canEditMatrix() {
-  return matrixDialog.open && snapshot.transport === "tcp" && canWrite() && Boolean(matrixRow());
+  return matrixDialog.open && snapshot.transport === "tcp" && supportsMatrix() && !activeCommand
+    && !readError && !snapshot.awaitingFreshMeters && Boolean(matrixRow());
 }
 
 function renderMatrixEditors(row) {
@@ -187,17 +209,20 @@ function renderMatrixEditors(row) {
   matrixRouteApply.disabled = !canRoute || matrixRouteDraft === null;
   matrixGainApply.disabled = !canGain || matrixGainDraft === null;
   matrixGainInput.disabled = matrixGainField.disabled = !canGain;
-  for (const { checkbox } of matrixRouteFields) checkbox.disabled = !canRoute;
+  const inputCount = activeMatrixInputCount();
+  for (const [index, { checkbox }] of matrixRouteFields.entries()) {
+    checkbox.parentElement.hidden = index >= inputCount;
+    checkbox.disabled = !canRoute || index >= inputCount;
+  }
   if (!canShow) return;
 
+  renderMatrixInputs();
   const output = matrixChannelName(matrixOutputIndex);
   const input = matrixChannelName(matrixInputIndex);
   setText(matrixRouteTitle, translate("matrixRouteLegend", { output }));
   setText(matrixGainTitle, translate("matrixGainLegend", { output }));
   matrixRouteApply.setAttribute("aria-label", translate("matrixApplyRoute", { output }));
   matrixGainApply.setAttribute("aria-label", translate("matrixApplyGain", { input, output }));
-  renderMatrixInputs();
-
   const mask = matrixRouteDraft ?? row.mask;
   for (const [index, { checkbox, name }] of matrixRouteFields.entries()) {
     checkbox.checked = routeEnabled(mask, index);
@@ -230,6 +255,7 @@ function renderMatrix(status) {
   matrixRefresh.disabled = Boolean(activeCommand || readError || matrixReading);
   matrixReadOnly.hidden = snapshot.transport !== "usb";
   matrixTable.hidden = !matrixRows || Boolean(readError);
+  matrixInvalidRows.hidden = matrixTable.hidden || !compactMatrix() || !matrixRows.some(row => row === null);
   if (!matrixTable.hidden) renderMatrixTable();
   renderMatrixEditors(matrixRow());
 
@@ -245,7 +271,8 @@ function renderMatrix(status) {
 }
 
 function matrixCheckboxMask() {
-  return matrixRouteFields.reduce((mask, { checkbox }, index) => checkbox.checked ? mask | (1 << index) : mask, 0);
+  return matrixRouteFields.slice(0, activeMatrixInputCount())
+    .reduce((mask, { checkbox }, index) => checkbox.checked ? mask | (1 << index) : mask, 0);
 }
 
 function editMatrixRoute() {
@@ -328,7 +355,8 @@ matrixRouteEditor.addEventListener("submit", (event) => {
 });
 matrixGainInput.addEventListener("change", () => {
   const index = Number(matrixGainInput.value);
-  if (!canEditMatrix() || matrixGainEditor.hidden || matrixGainInput.value === "" || !matrixRouteFields[index]) {
+  if (!canEditMatrix() || matrixGainEditor.hidden || matrixGainInput.value === "" || !Number.isInteger(index)
+      || index < 0 || index >= activeMatrixInputCount()) {
     matrixGainInput.value = String(matrixInputIndex);
     return;
   }

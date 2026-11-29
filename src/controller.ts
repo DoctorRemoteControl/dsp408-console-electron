@@ -1,37 +1,39 @@
 import { isIP } from 'node:net';
 import {
-  canWriteFirGenerator, CHANNEL_LABEL_SIZE, channelNameBlocks, channelNameWrite,
+  BLOCK_SIZE, canWriteFirGenerator, CHANNEL_LABEL_SIZE, channelNameBlocks, channelNameWrite,
   classicMeterBlocks, decodeMiniMeters, meterChannelIndexes, MINI_METER_BLOCKS, compressorBlocks, compressorChannels,
   compressorRecordSize, compressorWrite, configurationBlockCount,
   crossoverBlocks, crossoverRecordSize, crossoverWrite, decodeActivePresetName,
-  decodeChannelSettings, decodeChannelTiming, decodeCompressorRecord, decodeCrossoverPair, decodeFirGeneratorRecord,
+  compactCrossoverBlocks, compactCrossoverLinkAddresses, compactCrossoverUnlinked, compactScalarBlocks,
+  compactScalarOperation, compactTestToneBlock, COMPACT_OUTPUT_DYNAMICS_SIZE, decodeCompactScalars, decodeCompactTestTone,
+  type CompactScalar, decodeChannelSettings, decodeChannelTiming, decodeCompressorRecord, decodeCrossoverPair, decodeFirGeneratorRecord,
   decodeFirMode, decodeFirWindow, decodeGateRecord,
   decodeLimiterRecord, decodeMatrixRow, decodeMeters, decodeName, decodePeqRecord, delayWrite, encodeCompressorRecord,
-  encodeCrossoverTarget, encodeFirGeneratorTarget, encodeFirMode, encodeGateRecord, encodeLimiterRecord, encodePeqTarget,
+  encodeCrossoverTarget, encodeFirGeneratorTarget, expectedCompactPeqState, encodeFirMode, encodeGateRecord, encodeLimiterRecord, encodePeqTarget,
   encodePresetName, FIR_EXPORT_TAPS, FIR_GENERATOR_RECORD_SIZE, FIR_WINDOW_TAPS, firGeneratorBlocks, firGeneratorWrite,
   firModeLocation, firWindowRequest, gainWrite,
-  gateBlocks, GATE_RECORD_SIZE,
-  identifyFirmware, isAck, isFirWindowReply, isMeterOnlyFirmware, isMiniFirmware, isPresetNameAck, isReply, limiterBlocks,
-  limiterRecordSize, matrixBlocks, matrixGainWrite,
+  gateBlocks, gateChannels, GATE_RECORD_SIZE,
+  identifyFirmware, isAck, isCompactClassicFirmware, isFirWindowReply, isMeterOnlyFirmware, isMiniFirmware, isPresetNameAck, isReply, limiterBlocks,
+  limiterRecordSize, matrixBlocks, matrixGainWrite, matrixOutputIndices,
   matrixRouteWrite, muteWrite,
   parameterBlock, peqBandCount, peqBlocks, peqWrite, polarityWrite, presetRecallRequest, presetSlotCount,
   presetStoreRequest, readActivePresetName, readActivePresetSlot, readBlockReply, readBlockRequest, readChannelNameRecord,
-  readCompressorRecord, readCrossoverRecord, readFirGeneratorRecord, readGateRecord, readLimiterRecord, readMatrixRecord,
+  readCompactCrossoverLinks, readCompactOutputDynamicsRecord, readCompactPeqState, readCompressorRecord, readCrossoverRecord, readFirGeneratorRecord, readGateRecord, readLimiterRecord, readMatrixRecord,
   readPeqRecord, readPresetAvailability,
-  readPresetDirectoryName, requestCommand, requiredBlocks, requiredUsbBlocks, sameCrossoverCompanion,
-  timingLocation, trimNamePadding, type MatrixChange, type TimingField,
+  readPresetDirectoryName, requestCommand, requiredBlocks, requiredUsbBlocks, sameCrossoverCompanion, supportsCompactCrossover, supportsCompactMatrix, supportsCompactPeq, supportsCompactScalars,
+  testToneSineFrequency, timingLocation, trimNamePadding, type MatrixChange, type TimingField,
 } from './protocol.js';
 import { ResponseTimeout, TcpTransport } from './transport.js';
 import { isUsbDevicePath, UsbTransport } from './usb-transport.js';
 import type {
-  ActivePreset, ChannelNameEditResult, ChannelState, CompressorEditResult, CompressorState, CompressorValues, ConnectionTarget,
-  CrossoverEditResult, CrossoverPass, CrossoverState,
+  ActivePreset, ChannelNameEditResult, ChannelState, CompactClassicFirmware, CompressorEditResult, CompressorState,
+  CompressorValues, ConnectionTarget, CrossoverEditResult, CrossoverPass, CrossoverState,
   DspTransport, Firmware, FirGeneratorEditResult, FirGeneratorState, FirGeneratorValues, FirMode, FirModeEditResult,
   GateEditResult, GateState, GateValues,
   LimiterEditResult, LimiterState, LimiterValues,
   MatrixEditResult, MatrixRow, MiniInputFlags,
   PeqBand, PeqEditResult, PeqValues,
-  PresetChangeResult, PresetDirectory, PresetSlot, Snapshot, TransportKind,
+  PresetChangeResult, PresetDirectory, PresetSlot, Snapshot, TestToneSource, TestToneState, TransportKind,
 } from './types.js';
 
 const CHANNELS = ['InA', 'InB', 'InC', 'InD', 'Out1', 'Out2', 'Out3', 'Out4', 'Out5', 'Out6', 'Out7', 'Out8'];
@@ -49,6 +51,8 @@ const STARTUP_READ_TIMEOUT = 500;
 const MAX_CONSECUTIVE_STARTUP_TIMEOUTS = 3;
 const MAX_CONFIGURATION_PASSES = 3;
 const METER_INTERVAL = 200;
+type CompactControl = 'crossover' | 'scalar' | 'peq' | 'matrix' | 'dynamics' | 'testTone';
+type DynamicsParameter = 'input gates' | 'compressors' | 'output limiters';
 
 type Session = {
   abort: AbortController;
@@ -61,6 +65,7 @@ type Session = {
   crossovers: (CrossoverState | null)[];
   firModes: (FirMode | null | undefined)[];
   activePreset: ActivePreset | null;
+  testTone: TestToneState | null;
   meters: ReturnType<typeof decodeMeters>;
   miniInput?: MiniInputFlags;
   awaitingFreshMeters: boolean;
@@ -71,6 +76,7 @@ type Session = {
 
 type ReadySession = Session & { transport: DspTransport; firmware: Firmware };
 type LanSession = ReadySession & { transport: TcpTransport };
+type TestToneSession = LanSession & { firmware: CompactClassicFirmware };
 
 type UsbOpener = (path: string, signal: AbortSignal) => Promise<DspTransport>;
 
@@ -87,7 +93,10 @@ function emptyChannel(name: string, index: number): ChannelState {
 
 function offline(phase: Snapshot['phase'], message: string | null = null,
   transport: TransportKind | null = null): Snapshot {
-  return { phase, firmware: null, activePreset: null, transport, channels: CHANNELS.map(emptyChannel), message, awaitingFreshMeters: false };
+  return {
+    phase, firmware: null, activePreset: null, testTone: null, transport,
+    channels: CHANNELS.map(emptyChannel), message, awaitingFreshMeters: false,
+  };
 }
 
 function validateTarget(target: ConnectionTarget): ConnectionTarget {
@@ -125,6 +134,12 @@ function isPresetRevision(revision: unknown): revision is string {
   return typeof revision === 'string' && /^[0-9a-f]{28}$/.test(revision);
 }
 
+function checkDynamicsRevision(revision: string, size: number, setting: 'gate' | 'compressor' | 'limiter'): void {
+  if (typeof revision !== 'string' || revision.length !== size * 2 || !/^[0-9a-f]+$/.test(revision)) {
+    throw new Error(`Read the ${setting} before changing it.`);
+  }
+}
+
 export class DesktopController {
   private live: Session | null = null;
   private state = offline('disconnected');
@@ -142,7 +157,7 @@ export class DesktopController {
     this.state = offline('connecting', null, kind);
     const session: Session = {
       abort: new AbortController(), kind, transport: null, firmware: null,
-      blocks: new Map(), channelNames: [], timing: [], crossovers: [], firModes: [], activePreset: null,
+      blocks: new Map(), channelNames: [], timing: [], crossovers: [], firModes: [], activePreset: null, testTone: null,
       meters: [], awaitingFreshMeters: false, presetChange: null,
       queue: Promise.resolve(), timer: null,
     };
@@ -178,18 +193,21 @@ export class DesktopController {
   }
 
   async setGain(index: number, value: number): Promise<Snapshot> {
-    const session = this.readySession();
+    const session = this.readySession(true, 'scalar');
+    if (supportsCompactScalars(session.firmware)) return this.applyCompactScalar(session, index, 'gain', value);
     const command = gainWrite(session.firmware, index, value);
     return this.apply(session, index, 'gain', command.payload, command.normalized);
   }
 
   async setMute(index: number, value: boolean): Promise<Snapshot> {
-    const session = this.readySession();
+    const session = this.readySession(true, 'scalar');
+    if (supportsCompactScalars(session.firmware)) return this.applyCompactScalar(session, index, 'mute', value);
     return this.apply(session, index, 'mute', muteWrite(session.firmware, index, value), value);
   }
 
   async setDelay(index: number, value: number): Promise<Snapshot> {
-    const session = this.lanSession();
+    const session = this.lanSession(true, 'scalar');
+    if (supportsCompactScalars(session.firmware)) return this.applyCompactScalar(session, index, 'delay', value);
     const command = delayWrite(index, value);
     return this.applyTiming(session, index, 'delayMs', command.payload, command.raw);
   }
@@ -336,18 +354,20 @@ export class DesktopController {
   async setCrossover(
     index: number, pass: CrossoverPass, frequencyHz: number, mode: string, revision: string,
   ): Promise<CrossoverEditResult> {
-    const session = this.lanSession();
+    const session = this.lanSession(true, 'crossover');
     if (pass !== 'hp' && pass !== 'lp') throw new RangeError('Invalid crossover pass.');
     if (typeof revision !== 'string' || revision.length !== crossoverRecordSize(session.firmware) * 2 ||
         !/^[0-9a-f]+$/.test(revision)) {
       throw new Error('The crossover must be read before changing it.');
     }
     const baseline = Buffer.from(revision, 'hex');
-    const blocks = crossoverBlocks(session.firmware, index);
+    const linkAddresses = compactCrossoverLinkAddresses(session.firmware, index);
+    const blocks = [...new Set([...crossoverBlocks(session.firmware, index),
+      ...linkAddresses.map(address => Math.floor(address / BLOCK_SIZE))])];
     const target = encodeCrossoverTarget(frequencyHz, mode);
     return this.enqueue(session, async (): Promise<CrossoverEditResult> => {
-      const readCurrent = () => this.readCrossoverPair(session, index, blocks);
-      let before: Buffer;
+      const readCurrent = () => this.readCrossoverPair(session, index, blocks, linkAddresses);
+      let before;
       try {
         before = await readCurrent();
         this.assertActive(session);
@@ -357,22 +377,32 @@ export class DesktopController {
         throw new Error(text, { cause: error });
       }
 
-      const observed = decodeCrossoverPair(before);
-      if (!before.equals(baseline)) {
+      const observed = decodeCrossoverPair(before.record);
+      if (!before.record.equals(baseline)) {
         session.crossovers[index] = observed;
         this.updateSnapshot(session, 'The crossover changed. Review the current values before applying.');
-        return { status: 'stale', companionUnchanged: sameCrossoverCompanion(baseline, before, pass), snapshot: this.state };
+        return { status: 'stale', companionUnchanged: sameCrossoverCompanion(baseline, before.record, pass), snapshot: this.state };
       }
       if (!observed) throw new Error('No reliable starting value is available for this channel.');
 
-      const change = crossoverWrite(index, pass, before, target);
+      const compact = supportsCompactCrossover(session.firmware);
+      if (compact && !compactCrossoverUnlinked(before.links, index)) {
+        throw new Error('Linked channels or invalid link settings prevent crossover edits.');
+      }
+      const selector = compact && index >= FIRST_OUTPUT ? index - 2 : index;
+      const change = crossoverWrite(selector, pass, before.record, target);
       const actual = await this.writeAndReadBack(session, change.payload, readCurrent);
-      session.crossovers[index] = decodeCrossoverPair(actual);
-      const verified = actual.equals(change.expected);
+      const verified = actual.record.equals(change.expected);
+      if (compact && (!verified || before.links.some((word, i) => word !== actual.links[i]))) {
+        const text = 'The crossover change could not be verified. Reconnect and check the stored values.';
+        this.fail(session, text);
+        throw new Error(text);
+      }
+      session.crossovers[index] = decodeCrossoverPair(actual.record);
       this.updateSnapshot(session, verified ? null : CHANGE_MISMATCH);
       return {
         status: verified ? 'verified' : 'mismatch',
-        companionUnchanged: sameCrossoverCompanion(change.expected, actual, pass),
+        companionUnchanged: sameCrossoverCompanion(change.expected, actual.record, pass),
         snapshot: this.state,
       };
     });
@@ -444,27 +474,57 @@ export class DesktopController {
     });
   }
 
+  async getTestTone(): Promise<Snapshot> {
+    const session = this.testToneSession(false);
+    return this.enqueue(session, async () => {
+      const actual = await this.readStoredConfiguration(session, 'test tone', () => this.readTestTone(session));
+      this.assertActive(session);
+      session.testTone = actual;
+      this.updateSnapshot(session, this.state.message);
+      return this.state;
+    });
+  }
+
+  async setTestToneSource(source: TestToneSource): Promise<Snapshot> {
+    if (!Number.isInteger(source) || source < 0 || source > 3) {
+      throw new RangeError('Test-tone source must be an integer from 0 to 3.');
+    }
+    return this.applyTestTone(this.testToneSession(true), source);
+  }
+
+  async setTestToneSine(selector: number): Promise<Snapshot> {
+    if (testToneSineFrequency(selector) === null) {
+      throw new RangeError('Test-tone sine selector must be an integer from 0 to 30.');
+    }
+    return this.applyTestTone(this.testToneSession(true), 3, selector);
+  }
+
   async getLimiters(): Promise<(LimiterState | null)[]> {
-    const session = this.readySession(false);
+    const session = this.readySession(false, 'dynamics');
     const blocks = limiterBlocks(session.firmware);
     return this.enqueue(session, async () => {
       const data = await this.readStoredConfiguration(session, 'output limiters', () => this.readDynamicsBlocks(session, blocks));
-      return CHANNELS.slice(FIRST_OUTPUT).map((_, output) => {
-        const index = output + FIRST_OUTPUT;
+      return matrixOutputIndices(session.firmware).map(index => {
         const record = readLimiterRecord(session.firmware, index, data);
-        return decodeLimiterRecord(session.firmware, index, record, session.kind === 'tcp');
+        const revision = isCompactClassicFirmware(session.firmware)
+          ? readCompactOutputDynamicsRecord(session.firmware, index, data) : record;
+        return decodeLimiterRecord(session.firmware, index, record, session.kind === 'tcp', revision);
       });
     });
   }
 
   async setLimiter(index: number, values: LimiterValues, expectedRevision: string): Promise<LimiterEditResult> {
-    const session = this.lanSession();
+    const session = this.lanSession(true, 'dynamics');
     const blocks = limiterBlocks(session.firmware, index);
-    if (typeof expectedRevision !== 'string' || expectedRevision.length !== limiterRecordSize(session.firmware) * 2 ||
-        !/^[0-9a-f]+$/.test(expectedRevision)) {
-      throw new Error('Read the limiter before changing it.');
-    }
+    const compact = isCompactClassicFirmware(session.firmware);
+    checkDynamicsRevision(expectedRevision, compact ? COMPACT_OUTPUT_DYNAMICS_SIZE : limiterRecordSize(session.firmware), 'limiter');
     const target = encodeLimiterRecord(session.firmware, values);
+    if (compact) {
+      const result = await this.applyCompactDynamics(session, 'output limiters', index, 0x3f, target, expectedRevision,
+        blocks, COMPACT_OUTPUT_DYNAMICS_SIZE - target.length,
+        (record, revision) => decodeLimiterRecord(session.firmware, index, record, true, revision));
+      return { status: result.status, limiter: result.record };
+    }
     const payload = requestCommand(0x3f, [index, ...target]);
     return this.enqueue(session, async () => {
       const readCurrent = async () => {
@@ -487,23 +547,25 @@ export class DesktopController {
   }
 
   async getGates(): Promise<(GateState | null)[]> {
-    const session = this.readySession(false);
+    const session = this.readySession(false, 'dynamics');
     const blocks = gateBlocks(session.firmware);
     return this.enqueue(session, async () => {
       const data = await this.readStoredConfiguration(session, 'input gates', () => this.readConfigurationBlocks(session, blocks));
-      return Array.from({ length: FIRST_OUTPUT }, (_, index) =>
+      return gateChannels(session.firmware).map(index =>
         decodeGateRecord(index, readGateRecord(session.firmware, index, data), session.kind === 'tcp'));
     });
   }
 
   async setGate(index: number, values: GateValues, expectedRevision: string): Promise<GateEditResult> {
-    const session = this.lanSession();
+    const session = this.lanSession(true, 'dynamics');
     const blocks = gateBlocks(session.firmware, index);
-    if (typeof expectedRevision !== 'string' || expectedRevision.length !== GATE_RECORD_SIZE * 2 ||
-        !/^[0-9a-f]+$/.test(expectedRevision)) {
-      throw new Error('Read the gate before changing it.');
-    }
+    checkDynamicsRevision(expectedRevision, GATE_RECORD_SIZE, 'gate');
     const target = encodeGateRecord(values);
+    if (isCompactClassicFirmware(session.firmware)) {
+      const result = await this.applyCompactDynamics(session, 'input gates', index, 0x3e, target, expectedRevision,
+        blocks, 0, record => decodeGateRecord(index, record, true));
+      return { status: result.status, gate: result.record };
+    }
     const payload = requestCommand(0x3e, [index, ...target]);
     return this.enqueue(session, async () => {
       const readCurrent = async () => {
@@ -526,24 +588,31 @@ export class DesktopController {
   }
 
   async getCompressors(): Promise<(CompressorState | null)[]> {
-    const session = this.readySession(false);
+    const session = this.readySession(false, 'dynamics');
     const channels = compressorChannels(session.firmware);
     const blocks = compressorBlocks(session.firmware, channels);
     return this.enqueue(session, async () => {
       const data = await this.readStoredConfiguration(session, 'compressors', () => this.readDynamicsBlocks(session, blocks));
-      return channels.map(index => decodeCompressorRecord(session.firmware, index,
-        readCompressorRecord(session.firmware, index, data), session.kind === 'tcp'));
+      return channels.map(index => {
+        const record = readCompressorRecord(session.firmware, index, data);
+        const revision = isCompactClassicFirmware(session.firmware)
+          ? readCompactOutputDynamicsRecord(session.firmware, index, data) : record;
+        return decodeCompressorRecord(session.firmware, index, record, session.kind === 'tcp', revision);
+      });
     });
   }
 
   async setCompressor(index: number, values: CompressorValues, expectedRevision: string): Promise<CompressorEditResult> {
-    const session = this.lanSession();
+    const session = this.lanSession(true, 'dynamics');
     const blocks = compressorBlocks(session.firmware, [index]);
-    if (typeof expectedRevision !== 'string' || expectedRevision.length !== compressorRecordSize(session.firmware) * 2 ||
-        !/^[0-9a-f]+$/.test(expectedRevision)) {
-      throw new Error('Read the compressor before changing it.');
-    }
+    const compact = isCompactClassicFirmware(session.firmware);
+    checkDynamicsRevision(expectedRevision, compact ? COMPACT_OUTPUT_DYNAMICS_SIZE : compressorRecordSize(session.firmware), 'compressor');
     const target = encodeCompressorRecord(session.firmware, values);
+    if (compact) {
+      const result = await this.applyCompactDynamics(session, 'compressors', index, 0x30, target, expectedRevision,
+        blocks, 0, (record, revision) => decodeCompressorRecord(session.firmware, index, record, true, revision));
+      return { status: result.status, compressor: result.record };
+    }
     const frequencyHz = values.frequencyHz;
     return this.enqueue(session, async () => {
       const readCurrent = async () => {
@@ -567,29 +636,27 @@ export class DesktopController {
   }
 
   async getMatrix(): Promise<(MatrixRow | null)[]> {
-    const session = this.readySession(false);
+    const session = this.readySession(false, 'matrix');
     const blocks = matrixBlocks(session.firmware);
     return this.enqueue(session, async () => {
       const data = await this.readStoredConfiguration(session, 'routing matrix', () => this.readConfigurationBlocks(session, blocks));
-      return CHANNELS.slice(FIRST_OUTPUT).map((_, output) => {
-        const index = output + FIRST_OUTPUT;
-        return decodeMatrixRow(index, readMatrixRecord(session.firmware, index, data));
-      });
+      return matrixOutputIndices(session.firmware).map(index =>
+        decodeMatrixRow(index, readMatrixRecord(session.firmware, index, data)));
     });
   }
 
   async setRoute(index: number, mask: number, expectedRevision: string): Promise<MatrixEditResult> {
-    const session = this.lanSession();
-    return this.applyMatrix(session, index, expectedRevision, matrixRouteWrite(index, mask));
+    const session = this.lanSession(true, 'matrix');
+    return this.applyMatrix(session, index, expectedRevision, matrixRouteWrite(index, mask, session.firmware));
   }
 
   async setMatrixGain(index: number, input: number, db: number, expectedRevision: string): Promise<MatrixEditResult> {
-    const session = this.lanSession();
+    const session = this.lanSession(true, 'matrix');
     return this.applyMatrix(session, index, expectedRevision, matrixGainWrite(session.firmware, index, input, db));
   }
 
   async getPeq(index: number): Promise<(PeqBand | null)[]> {
-    const session = this.readySession(false);
+    const session = this.readySession(false, 'peq');
     const blocks = peqBlocks(session.firmware, index);
     return this.enqueue(session, async () => {
       const data = await this.readStoredConfiguration(session, 'PEQ', () => this.readConfigurationBlocks(session, blocks));
@@ -599,29 +666,54 @@ export class DesktopController {
   }
 
   async setPeq(index: number, band: number, values: PeqValues, expectedRevision: string): Promise<PeqEditResult> {
-    const session = this.lanSession();
+    const session = this.lanSession(true, 'peq');
+    const firmware = session.firmware;
+    const compact = supportsCompactPeq(firmware);
     if (!Number.isInteger(band)) throw new RangeError('Invalid PEQ band.');
-    const blocks = peqBlocks(session.firmware, index, band);
-    if (typeof expectedRevision !== 'string' || !/^[0-9a-f]{12}0[01]$/.test(expectedRevision)) {
+    const selectedBlocks = peqBlocks(firmware, index, band);
+    const links = compact ? compactCrossoverLinkAddresses(firmware, index) : [];
+    const blocks = compact ? [...new Set([...peqBlocks(firmware, index), ...links.map(link => Math.floor(link / BLOCK_SIZE))])]
+      : selectedBlocks;
+    const revisionPattern = compact ? /^[0-9a-f]{12}0[01]0[01]$/ : /^[0-9a-f]{12}0[01]$/;
+    if (typeof expectedRevision !== 'string' || !revisionPattern.test(expectedRevision)) {
       throw new Error('Read the PEQ band before changing it.');
     }
-    const target = encodePeqTarget(values);
+    const target = encodePeqTarget(values, compact);
     const requested = { ...values };
     return this.enqueue(session, async () => {
       const readCurrent = async () => {
         const data = await this.readConfigurationBlocks(session, blocks);
         const record = readPeqRecord(session.firmware, index, band, data);
         if (!record) throw new Error('Invalid DSP PEQ readback.');
-        return record;
+        return { record, data };
       };
       const before = await this.readStoredConfiguration(session, 'PEQ', readCurrent);
-      const observed = decodePeqRecord(band, before);
-      if (before.toString('hex') !== expectedRevision) return { status: 'stale', band: observed };
+      const observed = decodePeqRecord(band, before.record);
+      if (before.record.toString('hex') !== expectedRevision) return { status: 'stale', band: observed };
       if (!observed) throw new Error('No reliable starting value is available for this PEQ band.');
 
-      const change = peqWrite(index, observed, before, requested, target);
+      const selector = compact && index >= FIRST_OUTPUT ? index - 2 : index;
+      const change = peqWrite(selector, observed, before.record, requested, target);
+      if (compact) {
+        const previous = readCompactPeqState(firmware, index, before.data);
+        if (!previous) throw new Error('No reliable starting value is available for this PEQ band.');
+        const topology = readCompactCrossoverLinks(links, before.data);
+        if (!compactCrossoverUnlinked(topology, index)) {
+          throw new Error('Linked channels or invalid link settings prevent PEQ edits.');
+        }
+        const expected = expectedCompactPeqState(previous, band, change.expected);
+        const actual = await this.writeAndReadBack(session, change.payload, readCurrent);
+        const actualLinks = readCompactCrossoverLinks(links, actual.data);
+        if (!readCompactPeqState(firmware, index, actual.data)?.equals(expected) ||
+            topology.some((word, i) => word !== actualLinks[i])) {
+          const message = 'The PEQ change could not be verified. Reconnect and check the stored values.';
+          this.fail(session, message);
+          throw new Error(message);
+        }
+        return { status: 'verified', band: decodePeqRecord(band, actual.record) };
+      }
       const actual = await this.writeAndReadBack(session, change.payload, readCurrent);
-      return { status: actual.equals(change.expected) ? 'verified' : 'mismatch', band: decodePeqRecord(band, actual) };
+      return { status: actual.record.equals(change.expected) ? 'verified' : 'mismatch', band: decodePeqRecord(band, actual.record) };
     });
   }
 
@@ -742,8 +834,18 @@ export class DesktopController {
       return firmware;
     }
     if (isMeterOnlyFirmware(firmware)) {
-      for (const block of classicMeterBlocks(firmware)) {
+      const scalarBlocks = tcp && supportsCompactScalars(firmware) ? compactScalarBlocks(firmware) : [];
+      const blocks = new Set([...classicMeterBlocks(firmware), ...compactCrossoverBlocks(firmware), ...scalarBlocks]);
+      for (const block of blocks) {
         session.blocks.set(block, await this.readBlock(transport, firmware, block, Boolean(tcp)));
+      }
+      if (supportsCompactCrossover(firmware)) {
+        for (const index of meterChannelIndexes(firmware)) {
+          const pair = decodeCrossoverPair(readCrossoverRecord(firmware, index, session.blocks));
+          session.crossovers[index] = !pair || session.kind === 'tcp' ? pair : {
+            ...pair, hp: { ...pair.hp, writable: false }, lp: { ...pair.lp, writable: false },
+          };
+        }
       }
       return firmware;
     }
@@ -869,6 +971,52 @@ export class DesktopController {
     return readBlockReply(reply, firmware, block);
   }
 
+  private async applyCompactScalar(
+    session: ReadySession, index: number, parameter: CompactScalar, value: number | boolean,
+  ): Promise<Snapshot> {
+    const firmware = session.firmware;
+    if (!supportsCompactScalars(firmware)) throw new Error('Unavailable compact scalar control.');
+    const operation = compactScalarOperation(firmware, index, parameter, value);
+    return this.enqueue(session, async () => {
+      const state = decodeCompactScalars(firmware, index, session.blocks);
+      const valueBefore = parameter === 'gain' ? state.gainDb : parameter === 'mute' ? state.muted : state.delayMs;
+      const baseline = operation.record(session.blocks);
+      if (valueBefore === null || !baseline) throw new Error('No reliable starting value is available for this channel.');
+      const readCurrent = () => this.readConfigurationBlocks(session, operation.blocks);
+      let before;
+      try {
+        before = await readCurrent();
+        this.assertActive(session);
+      } catch (error) {
+        const message = 'The channel settings could not be read. Reconnect and check the stored values.';
+        this.fail(session, message);
+        throw new Error(message, { cause: error });
+      }
+      const record = operation.record(before);
+      for (const [block, bytes] of before) session.blocks.set(block, bytes);
+      if (!record || !baseline.equals(record)) {
+        const message = 'The channel settings changed. Review the stored values before applying.';
+        this.updateSnapshot(session, message);
+        throw new Error(message);
+      }
+      const links = operation.links(before);
+      if (!compactCrossoverUnlinked(links, index)) {
+        throw new Error('Linked channels or invalid link settings prevent channel edits.');
+      }
+      const expected = operation.expected(record);
+      const actual = await this.writeAndReadBack(session, operation.payload, readCurrent);
+      const afterLinks = operation.links(actual);
+      if (!operation.record(actual)?.equals(expected) || links.some((word, i) => word !== afterLinks[i])) {
+        const message = 'The channel change could not be verified. Reconnect and check the stored values.';
+        this.fail(session, message);
+        throw new Error(message);
+      }
+      for (const [block, bytes] of actual) session.blocks.set(block, bytes);
+      this.updateSnapshot(session, null);
+      return this.state;
+    });
+  }
+
   private async apply(session: ReadySession, index: number, parameter: 'gain' | 'mute',
     payload: Buffer, expected: number | boolean): Promise<Snapshot> {
     if (!permitsWrite(session, index, parameter)) {
@@ -897,26 +1045,37 @@ export class DesktopController {
   private async applyMatrix(
     session: ReadySession, index: number, revision: string, change: MatrixChange,
   ): Promise<MatrixEditResult> {
-    if (typeof revision !== 'string' || !/^0[0-9a-f]{17}$/.test(revision)) {
+    const compact = supportsCompactMatrix(session.firmware);
+    const revisionPattern = compact ? /^[0-9a-f]{12}$/ : /^0[0-9a-f]{17}$/;
+    if (typeof revision !== 'string' || !revisionPattern.test(revision)) {
       throw new Error('Read the routing row before changing it.');
     }
-    const blocks = matrixBlocks(session.firmware, index);
+    const links = compact ? compactCrossoverLinkAddresses(session.firmware, index) : [];
+    const blocks = [...new Set([...matrixBlocks(session.firmware, index), ...links.map(link => Math.floor(link / BLOCK_SIZE))])];
     return this.enqueue(session, async () => {
       const readCurrent = async () => {
         const data = await this.readConfigurationBlocks(session, blocks);
         const row = readMatrixRecord(session.firmware, index, data);
-        if (!row) throw new Error('Invalid DSP routing matrix readback.');
-        return row;
+        const topology = readCompactCrossoverLinks(links, data);
+        if (!row || topology.includes(null)) throw new Error('Invalid DSP routing matrix readback.');
+        return { row, links: topology };
       };
       const before = await this.readStoredConfiguration(session, 'routing matrix', readCurrent);
-      const observed = decodeMatrixRow(index, before);
-      if (before.toString('hex') !== revision) return { status: 'stale', row: observed };
+      const observed = decodeMatrixRow(index, before.row);
+      if (before.row.toString('hex') !== revision) return { status: 'stale', row: observed };
       if (!observed) throw new Error('No reliable starting value is available for this routing row.');
 
-      const expected = Buffer.from(before);
+      const expected = Buffer.from(before.row);
       change.value.copy(expected, change.offset);
       const actual = await this.writeAndReadBack(session, change.payload, readCurrent);
-      return { status: actual.equals(expected) ? 'verified' : 'mismatch', row: decodeMatrixRow(index, actual) };
+      const verified = actual.row.equals(expected);
+      // Compact routing handlers ignore link ownership, but the verification requires unchanged link words.
+      if (compact && (!verified || before.links.some((word, i) => word !== actual.links[i]))) {
+        const message = 'The routing change could not be verified. Reconnect and check the stored values.';
+        this.fail(session, message);
+        throw new Error(message);
+      }
+      return { status: verified ? 'verified' : 'mismatch', row: decodeMatrixRow(index, actual.row) };
     });
   }
 
@@ -941,11 +1100,13 @@ export class DesktopController {
     });
   }
 
-  private async readCrossoverPair(session: ReadySession, index: number, blocks: readonly number[]): Promise<Buffer> {
+  private async readCrossoverPair(
+    session: ReadySession, index: number, blocks: readonly number[], linkAddresses: readonly number[],
+  ): Promise<{ record: Buffer; links: readonly (number | null)[] }> {
     const data = await this.readConfigurationBlocks(session, blocks);
     const record = readCrossoverRecord(session.firmware, index, data);
     if (!record) throw new Error('Invalid DSP crossover readback.');
-    return record;
+    return { record, links: readCompactCrossoverLinks(linkAddresses, data) };
   }
 
   private async readConfigurationBlocks(session: ReadySession, blocks: readonly number[]): Promise<Map<number, Uint8Array>> {
@@ -956,16 +1117,92 @@ export class DesktopController {
 
   private async readDynamicsBlocks(session: ReadySession, blocks: readonly number[]): Promise<Map<number, Uint8Array>> {
     const data = await this.readConfigurationBlocks(session, blocks);
-    if (session.firmware === 'DSP408 V0104') {
+    if (session.firmware === 'DSP408 V0104' || isCompactClassicFirmware(session.firmware)) {
       for (const [block, bytes] of data) session.blocks.set(block, bytes);
     }
     return data;
   }
 
+  private async applyCompactDynamics<T extends { writable: boolean }>(
+    session: LanSession, parameter: DynamicsParameter, index: number, command: number,
+    target: Buffer, revision: string, recordBlocks: readonly number[], offset: number,
+    decode: (record: Buffer, revision: Buffer) => T | null,
+  ): Promise<{ status: 'stale' | 'verified'; record: T | null }> {
+    const firmware = session.firmware;
+    if (!isCompactClassicFirmware(firmware)) throw new Error('Unsupported compact DSP firmware.');
+    const input = index < FIRST_OUTPUT;
+    const linkAddresses = compactCrossoverLinkAddresses(firmware, index);
+    const blocks = [...new Set([...recordBlocks, ...linkAddresses.map(address => Math.floor(address / BLOCK_SIZE))])];
+    return this.enqueue(session, async () => {
+      const readCurrent = async () => {
+        const data = await this.readDynamicsBlocks(session, blocks);
+        const record = input ? readGateRecord(firmware, index, data) : readCompactOutputDynamicsRecord(firmware, index, data);
+        const links = readCompactCrossoverLinks(linkAddresses, data);
+        if (!record || links.includes(null)) throw new Error('Invalid DSP dynamics readback.');
+        return { record, links };
+      };
+      const readSelected = (record: Buffer) => decode(record.subarray(offset, offset + target.length), record);
+      const before = await this.readStoredConfiguration(session, parameter, readCurrent);
+      const observed = readSelected(before.record);
+      if (before.record.toString('hex') !== revision) return { status: 'stale', record: observed };
+      if (!observed?.writable) throw new Error('The stored dynamics settings are unavailable or read-only.');
+      if (!compactCrossoverUnlinked(before.links, index)) {
+        throw new Error('Linked channels or invalid link settings prevent dynamics edits.');
+      }
+
+      const expected = Buffer.from(before.record);
+      target.copy(expected, offset);
+      const payload = requestCommand(command, [input ? index : index - 2, ...target]);
+      const actual = await this.writeAndReadBack(session, payload, readCurrent);
+      if (!actual.record.equals(expected) || before.links.some((word, i) => word !== actual.links[i])) {
+        const text = 'The dynamics change could not be verified. Reconnect and check the stored values.';
+        this.fail(session, text);
+        throw new Error(text);
+      }
+      return { status: 'verified', record: readSelected(actual.record) };
+    });
+  }
+
+  private async readTestTone(session: TestToneSession): Promise<TestToneState> {
+    const block = compactTestToneBlock(session.firmware);
+    const bytes = await this.readBlock(session.transport, session.firmware, block);
+    return decodeCompactTestTone(session.firmware, bytes);
+  }
+
+  private async applyTestTone(session: TestToneSession, source: TestToneSource, explicitSelector?: number): Promise<Snapshot> {
+    return this.enqueue(session, async () => {
+      let selector = explicitSelector;
+      if (selector === undefined) {
+        const before = await this.readStoredConfiguration(session, 'test tone', () => this.readTestTone(session));
+        this.assertActive(session);
+        if (before.sineFrequencyHz === null && source !== 0) {
+          session.testTone = before;
+          this.updateSnapshot(session, this.state.message);
+          throw new Error('The stored test-tone sine selector is outside the known range.');
+        }
+        selector = before.sineFrequencyHz === null ? 0 : before.sineSelectorRaw;
+      }
+
+      session.testTone = null;
+      this.updateSnapshot(session, null);
+      const payload = requestCommand(0x39, [source, selector]);
+      const actual = await this.writeAndReadBack(session, payload, () => this.readTestTone(session));
+      this.assertActive(session);
+      if (actual.sourceRaw !== source || actual.sineSelectorRaw !== selector) {
+        const text = 'The test tone could not be verified. Reconnect and check the stored values.';
+        this.fail(session, text);
+        throw new Error(text);
+      }
+      session.testTone = actual;
+      this.updateSnapshot(session, null);
+      return this.state;
+    });
+  }
+
   private async readStoredConfiguration<T>(
     session: ReadySession,
     parameter: 'PEQ' | 'routing matrix' | 'preset directory' | 'output limiters' | 'input gates' | 'compressors'
-      | 'channel name' | 'FIR/IIR mode' | 'FIR generator settings' | 'FIR coefficients',
+      | 'channel name' | 'FIR/IIR mode' | 'FIR generator settings' | 'FIR coefficients' | 'test tone',
     read: () => Promise<T>,
   ): Promise<T> {
     try {
@@ -1066,12 +1303,22 @@ export class DesktopController {
       phase: 'connected',
       firmware: session.firmware,
       activePreset: session.activePreset,
+      testTone: session.testTone,
       transport: session.kind,
       ...(session.miniInput ? { miniInput: session.miniInput } : {}),
       channels: meterChannelIndexes(session.firmware).map((index, meterIndex) => {
         const name = CHANNELS[index];
         if (isMeterOnlyFirmware(session.firmware)) {
-          return { ...emptyChannel(name, index), ...session.meters[meterIndex] };
+          const channel = { ...emptyChannel(name, index), ...session.meters[meterIndex],
+            crossover: session.crossovers[index] ?? null };
+          if (session.kind === 'tcp' && supportsCompactScalars(session.firmware)) {
+            const settings = decodeCompactScalars(session.firmware, index, session.blocks);
+            return { ...channel, ...settings,
+              gainWritable: !session.awaitingFreshMeters && settings.gainDb !== null,
+              muteWritable: !session.awaitingFreshMeters && settings.muted !== null,
+              delayWritable: settings.delayMs !== null };
+          }
+          return channel;
         }
         const settings = decodeChannelSettings(session.firmware, index, session.blocks);
         const timing = session.timing[index];
@@ -1099,12 +1346,18 @@ export class DesktopController {
     };
   }
 
-  private readySession(forWrite = true): ReadySession {
+  private readySession(forWrite = true, compact?: CompactControl): ReadySession {
     const session = this.live;
     if (!session?.transport || !session.firmware || this.state.phase !== 'connected') {
       throw new Error('Connect a DSP first.');
     }
-    if (isMeterOnlyFirmware(session.firmware)) {
+    const compactLan = session.kind === 'tcp' && (
+      (compact === 'crossover' && supportsCompactCrossover(session.firmware)) ||
+      (compact === 'scalar' && supportsCompactScalars(session.firmware)) ||
+      (compact === 'peq' && supportsCompactPeq(session.firmware)) ||
+      (compact === 'matrix' && supportsCompactMatrix(session.firmware)) ||
+      ((compact === 'dynamics' || compact === 'testTone') && isCompactClassicFirmware(session.firmware)));
+    if (isMeterOnlyFirmware(session.firmware) && !compactLan) {
       throw new Error(`${session.firmware} meters are read-only.`);
     }
     if (forWrite && session.presetChange) throw new Error(`Wait for the preset ${session.presetChange} before changing settings.`);
@@ -1112,12 +1365,20 @@ export class DesktopController {
     return session as ReadySession;
   }
 
-  private lanSession(forWrite = true): LanSession {
-    const session = this.readySession(forWrite);
+  private lanSession(forWrite = true, compact?: CompactControl): LanSession {
+    const session = this.readySession(forWrite, compact);
     if (session.kind !== 'tcp' || !(session.transport instanceof TcpTransport)) {
       throw new Error('This setting requires a LAN connection.');
     }
     return session as LanSession;
+  }
+
+  private testToneSession(forWrite: boolean): TestToneSession {
+    const session = this.lanSession(forWrite, 'testTone');
+    if (!isCompactClassicFirmware(session.firmware)) {
+      throw new Error('Test tone requires a supported compact DSP LAN connection.');
+    }
+    return session as TestToneSession;
   }
 
   private firGeneratorSession(forWrite: boolean): ReadySession {

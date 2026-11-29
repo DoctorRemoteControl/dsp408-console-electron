@@ -47,8 +47,7 @@ let compressorFrequencyFormat;
 let compressorRangeFormat;
 
 function supportsCompressors() {
-  return typeof api?.getCompressors === "function" && snapshot.phase === "connected" &&
-    (snapshot.firmware === "DSP408 V0104" || snapshot.firmware === "FIR408 V0113P") &&
+  return typeof api?.getCompressors === "function" && dynamicsControls() &&
     (snapshot.transport === "tcp" || snapshot.transport === "usb");
 }
 
@@ -61,6 +60,7 @@ function firstCompressorChannel() {
 }
 
 function compressorChannelCount() {
+  if (compactDynamicsControls()) return snapshot.channels.filter(channel => channel.index >= firstCompressorChannel()).length;
   return isFirCompressor() ? 4 : 8;
 }
 
@@ -153,7 +153,7 @@ function compressorWritable(record) {
 }
 
 function canEditCompressor() {
-  return compressorViewCurrent(compressorEpoch) && snapshot.transport === "tcp" && canWrite()
+  return compressorViewCurrent(compressorEpoch) && snapshot.transport === "tcp" && canWriteDynamics()
     && typeof api.setCompressor === "function" && compressorWritable(compressorRow());
 }
 

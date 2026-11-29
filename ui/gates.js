@@ -46,7 +46,7 @@ const gateTableRows = Array.from({ length: gateInputCount }, (_, index) => {
 });
 
 function supportsGates() {
-  return typeof api?.getGates === "function" && settingsAvailable()
+  return typeof api?.getGates === "function" && dynamicsControls()
     && (snapshot.transport === "tcp" || snapshot.transport === "usb");
 }
 
@@ -92,7 +92,9 @@ async function loadGates() {
   try {
     const records = await api.getGates();
     if (!gateViewCurrent(epoch)) return;
-    gateRows = Array.from({ length: gateInputCount }, (_, index) => records[index]?.index === index ? records[index] : null);
+    const count = compactDynamicsControls() ? 2 : gateInputCount;
+    gateRows = Array.from({ length: count }, (_, index) => records[index]?.index === index ? records[index] : null);
+    if (selectedGateInput >= count) selectedGateInput = 0;
   } catch (error) {
     if (gateViewCurrent(epoch)) gateReadError = errorMessage(error);
   } finally {
@@ -108,7 +110,7 @@ function gateWritable(record) {
 }
 
 function canEditGate() {
-  return gateDialog.open && snapshot.transport === "tcp" && canWrite() && typeof api.setGate === "function"
+  return gateDialog.open && snapshot.transport === "tcp" && canWriteDynamics() && typeof api.setGate === "function"
     && gateWritable(gateRow());
 }
 
@@ -118,7 +120,7 @@ function formatGateValue(key, value) {
 }
 
 function renderGateTable() {
-  const labels = gateTableRows.map((_, index) => gateChannelLabel(index));
+  const labels = gateRows.map((_, index) => gateChannelLabel(index));
   if (labels.length !== gateInput.options.length ||
       labels.some((label, index) => label !== gateInput.options[index].text)) {
     gateInput.replaceChildren(...labels.map((label, index) => new Option(label, String(index))));
@@ -126,6 +128,8 @@ function renderGateTable() {
   }
 
   for (const [index, { row, heading, cells }] of gateTableRows.entries()) {
+    row.hidden = index >= gateRows.length;
+    if (row.hidden) continue;
     const record = gateRows[index];
     row.dataset.state = !record ? "unavailable" : gateWritable(record) ? "writable" : "read-only";
     row.dataset.selected = String(index === selectedGateInput);
@@ -263,7 +267,7 @@ gateDialog.addEventListener("close", () => {
 gateInput.addEventListener("change", () => {
   const index = Number(gateInput.value);
   if (!supportsGates() || gateInput.disabled || !gateRows || !gateInput.value ||
-      !Number.isInteger(index) || index < 0 || index >= gateInputCount) {
+      !Number.isInteger(index) || index < 0 || index >= gateRows.length) {
     gateInput.value = String(selectedGateInput);
     return;
   }

@@ -1,14 +1,14 @@
 import type {
   ChannelState, CompactClassicFirmware, CompressorState, CompressorValues, CrossoverPass, CrossoverState, Firmware, FirGeneratorState,
   FirGeneratorValues, FirMode, GateState, GateValues, LimiterState, LimiterValues, MiniFirmware, MiniInputFlags, MatrixRow, PeqBand, PeqFilterType,
-  PeqValues,
+  PeqValues, TestToneState,
 } from './types.js';
 
 const DLE = 0x10;
 const ETX = 0x03;
 const FRAME_START = Buffer.from([DLE, 0x02]);
 const FRAME_OVERHEAD = 8;
-const BLOCK_SIZE = 50;
+export const BLOCK_SIZE = 50;
 const MUTE_BLOCK = 0x1c;
 const CHANNEL_COUNT = 12;
 export const CHANNEL_LABEL_SIZE = 8;
@@ -48,6 +48,8 @@ const CLASSIC_INPUT_CLIP_WORD = 0x3f353b00;
 const CLASSIC_OUTPUT_CLIP_WORD = 0x3fb4ce00;
 const INPUT_COMPRESSOR_OFFSET = 128;
 const OUTPUT_COMPRESSOR_RECORD_SIZE = 10;
+const CLASSIC_LIMITER_RECORD_SIZE = 8;
+export const COMPACT_OUTPUT_DYNAMICS_SIZE = OUTPUT_COMPRESSOR_RECORD_SIZE + CLASSIC_LIMITER_RECORD_SIZE;
 const INPUT_COMPRESSOR_RECORD_SIZE = 14;
 const COMPRESSOR_FREQUENCY_OFFSET = 10;
 const COMPRESSOR_CONTEXT_OFFSET = 12;
@@ -116,6 +118,11 @@ const CLASSIC_PROFILE: Profile = {
   meterSize: 42,
 };
 
+const TEST_TONE_SINE_FREQUENCIES_HZ: readonly number[] = Object.freeze([
+  20, 25, 31.5, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630,
+  800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000,
+]);
+
 type MeterOnlyFirmware = typeof CLASSIC_METER_ONLY_FIRMWARE | CompactClassicFirmware | MiniFirmware;
 type CompactMeterProfile = Pick<Profile, 'blockCount' | 'lastBlockSize'> & { channels: readonly number[] };
 
@@ -147,7 +154,7 @@ export function isMiniFirmware(firmware: string | null): firmware is MiniFirmwar
   return firmware === '4x4MINI V010' || firmware === '4x4MINIPRO V010';
 }
 
-function isCompactClassicFirmware(firmware: string | null): firmware is CompactClassicFirmware {
+export function isCompactClassicFirmware(firmware: string | null): firmware is CompactClassicFirmware {
   return firmware !== null && Object.hasOwn(COMPACT_METERS, firmware);
 }
 
@@ -301,6 +308,26 @@ export function readBlockReply(payload: Uint8Array, firmware: Firmware, block: n
     throw new Error(`Invalid DSP reply for block 0x${block.toString(16)}`);
   }
   return Buffer.from(payload.subarray(5));
+}
+
+export function compactTestToneBlock(firmware: CompactClassicFirmware): number {
+  return COMPACT_METERS[firmware].blockCount - 1;
+}
+
+export function testToneSineFrequency(selector: number): number | null {
+  return Number.isInteger(selector) ? TEST_TONE_SINE_FREQUENCIES_HZ[selector] ?? null : null;
+}
+
+export function decodeCompactTestTone(firmware: CompactClassicFirmware, data: Buffer): TestToneState {
+  // The source and selector follow the PEQ masks in the short, addressed final block.
+  const { lastBlockSize } = COMPACT_METERS[firmware];
+  if (data.length !== lastBlockSize) throw new Error('Invalid DSP test-tone block size.');
+  const sourceRaw = data.readUInt16LE(lastBlockSize - 12);
+  const sineSelectorRaw = data.readUInt16LE(lastBlockSize - 10);
+  return {
+    sourceRaw, sineSelectorRaw, sineFrequencyHz: testToneSineFrequency(sineSelectorRaw),
+    sineFrequenciesHz: TEST_TONE_SINE_FREQUENCIES_HZ,
+  };
 }
 
 export function configurationBlockCount(firmware: Firmware): number {
@@ -507,8 +534,122 @@ export function polarityWrite(channel: number, value: boolean): { payload: Buffe
   return { payload: requestCommand(0x36, [channel, raw]), raw };
 }
 
+export function supportsCompactCrossover(firmware: Firmware | null): firmware is CompactClassicFirmware {
+  return isCompactClassicFirmware(firmware);
+}
+
+export function supportsCompactScalars(firmware: Firmware | null): firmware is CompactClassicFirmware {
+  return isCompactClassicFirmware(firmware);
+}
+
+function compactGainAddress(channel: number): number {
+  return channel < FIRST_OUTPUT ? 148 + 140 * channel : 388 + 100 * (channel - FIRST_OUTPUT);
+}
+
+function compactMuteAddress(firmware: CompactClassicFirmware): number {
+  return COMPACT_METERS[firmware].channels.length === 6 ? 696 : 896;
+}
+
+export function compactScalarBlocks(firmware: CompactClassicFirmware): readonly number[] {
+  const addresses = [compactMuteAddress(firmware)];
+  for (const channel of meterChannelIndexes(firmware)) {
+    const gain = compactGainAddress(channel);
+    addresses.push(gain, gain + DELAY_OFFSET + 1);
+  }
+  return [...new Set(addresses.map(address => Math.floor(address / BLOCK_SIZE)))].sort((a, b) => a - b);
+}
+
+export function decodeCompactScalars(
+  firmware: CompactClassicFirmware, channel: number, blocks: ReadonlyMap<number, Uint8Array>,
+): Pick<ChannelState, 'gainDb' | 'muted' | 'delayMs'> {
+  const gainStart = compactGainAddress(channel);
+  const group = channel < FIRST_OUTPUT ? channel : channel - FIRST_OUTPUT;
+  const muteStart = compactMuteAddress(firmware) + (channel < FIRST_OUTPUT ? 0 : 2);
+  const gain = readConfigurationField(blocks, gainStart, 2)?.readUInt16LE() ?? null;
+  const delay = readConfigurationField(blocks, gainStart + DELAY_OFFSET, 2)?.readUInt16LE() ?? null;
+  const mute = readConfigurationField(blocks, muteStart, 2)?.readUInt16LE() ?? null;
+  return {
+    gainDb: gain !== null && gain <= MAX_GAIN_RAW ? gainDb(gain) : null,
+    muted: mute === null ? null : Boolean(mute & (1 << group)),
+    delayMs: delay !== null && delay <= MAX_DELAY_RAW ? delay / DELAY_STEPS_PER_MS : null,
+  };
+}
+
+export type CompactScalar = 'gain' | 'mute' | 'delay';
+
+export function compactScalarOperation(
+  firmware: CompactClassicFirmware, channel: number, parameter: CompactScalar, value: number | boolean,
+) {
+  if (!meterChannelIndexes(firmware).includes(channel)) throw new RangeError('Invalid scalar channel.');
+  const input = channel < FIRST_OUTPUT;
+  const selector = input ? channel : channel - 2;
+  const mute = parameter === 'mute';
+  const address = mute ? compactMuteAddress(firmware) : compactGainAddress(channel);
+  const size = mute ? 4 : 6;
+  const offset = mute ? (input ? 0 : 2) : parameter === 'delay' ? DELAY_OFFSET : 0;
+  const linkAddresses = compactCrossoverLinkAddresses(firmware, channel);
+  const blocks = [...new Set([address, address + size - 1, ...linkAddresses]
+    .map(position => Math.floor(position / BLOCK_SIZE)))];
+  const payload = parameter === 'gain' ? gainCommand(selector, value as number).payload
+    : mute ? muteCommand(selector, value as boolean) : delayWrite(selector, value as number).payload;
+  return {
+    blocks, payload,
+    record: (data: ReadonlyMap<number, Uint8Array>) => readConfigurationField(data, address, size),
+    links: (data: ReadonlyMap<number, Uint8Array>) => readCompactCrossoverLinks(linkAddresses, data),
+    expected: (before: Buffer) => {
+      const expected = Buffer.from(before);
+      if (mute) {
+        const bit = 1 << (input ? channel : channel - FIRST_OUTPUT);
+        const mask = before.readUInt16LE(offset);
+        expected.writeUInt16LE(value ? mask | bit : mask & ~bit, offset);
+      } else {
+        expected.writeUInt16LE(payload.readUInt16LE(5), offset);
+      }
+      return expected;
+    },
+  };
+}
+
+export function compactCrossoverBlocks(firmware: Firmware): readonly number[] {
+  if (!supportsCompactCrossover(firmware)) return [];
+  return [...new Set(meterChannelIndexes(firmware).flatMap(index => crossoverBlocks(firmware, index)))];
+}
+
+export function compactCrossoverLinkAddresses(firmware: Firmware, channel: number): readonly number[] {
+  if (!supportsCompactCrossover(firmware)) return [];
+  if (channel < FIRST_OUTPUT) return [154, 294];
+  return COMPACT_METERS[firmware].channels
+    .filter(index => index >= FIRST_OUTPUT).map(index => 394 + 100 * (index - FIRST_OUTPUT));
+}
+
+export function readCompactCrossoverLinks(
+  addresses: readonly number[], blocks: ReadonlyMap<number, Uint8Array>,
+): readonly (number | null)[] {
+  return addresses.map(address => readConfigurationField(blocks, address, 2)?.readUInt16LE() ?? null);
+}
+
+export function compactCrossoverUnlinked(links: readonly (number | null)[], channel: number): boolean {
+  const target = channel < FIRST_OUTPUT ? channel : channel - FIRST_OUTPUT;
+  if (links[target] !== (1 << target)) return false;
+  // Owner words form a disjoint partition. Followers have zero and an earlier owner.
+  let covered = 0;
+  for (const [index, mask] of links.entries()) {
+    const bit = 1 << index;
+    if (mask === null || mask >>> links.length) return false;
+    if (mask) {
+      if (!(mask & bit) || (mask & (bit - 1)) || (mask & covered)) return false;
+      covered |= mask;
+    } else if (!(covered & bit)) return false;
+  }
+  return true;
+}
+
 function crossoverAddress(firmware: Firmware, channel: number): number {
   checkInteger(channel, CHANNEL_COUNT - 1, 'Channel');
+  if (supportsCompactCrossover(firmware)) {
+    if (!meterChannelIndexes(firmware).includes(channel)) throw new RangeError('Invalid crossover channel.');
+    return channel < FIRST_OUTPUT ? 142 + 140 * channel : 310 + 100 * (channel - FIRST_OUTPUT);
+  }
   if (firmware === 'DSP408 V0104') {
     return channel < FIRST_OUTPUT ? 142 + 140 * channel : 594 + 104 * (channel - FIRST_OUTPUT);
   }
@@ -517,7 +658,7 @@ function crossoverAddress(firmware: Firmware, channel: number): number {
 }
 
 export function crossoverRecordSize(firmware: Firmware): number {
-  return firmware === 'DSP408 V0104' ? V0104_CROSSOVER_RECORD_SIZE : FIR_CROSSOVER_RECORD_SIZE;
+  return firmware === 'FIR408 V0113P' ? FIR_CROSSOVER_RECORD_SIZE : V0104_CROSSOVER_RECORD_SIZE;
 }
 
 export function firModeLocation(firmware: Firmware, index: number): { block: number; offset: number } | null {
@@ -547,7 +688,8 @@ export function crossoverBlocks(firmware: Firmware, channel: number): readonly n
 export function readCrossoverRecord(
   firmware: Firmware, channel: number, blocks: ReadonlyMap<number, Uint8Array>,
 ): Buffer | null {
-  if (firmware === 'FIR408 V0113P' && channel < FIRST_OUTPUT) return null;
+  if ((isMeterOnlyFirmware(firmware) && !supportsCompactCrossover(firmware)) ||
+      (firmware === 'FIR408 V0113P' && channel < FIRST_OUTPUT)) return null;
   return readConfigurationField(blocks, crossoverAddress(firmware, channel), crossoverRecordSize(firmware));
 }
 
@@ -686,25 +828,35 @@ export function crossoverWrite(
   return { payload: requestCommand(pass === 'hp' ? 0x32 : 0x31, args), expected };
 }
 
-function matrixOutputIndex(channel: number): number {
-  if (!Number.isInteger(channel) || channel < FIRST_OUTPUT || channel >= CHANNEL_COUNT) {
-    throw new RangeError('The routing matrix requires an output channel from Out1 to Out8.');
+export function supportsCompactMatrix(firmware: Firmware | null): firmware is CompactClassicFirmware {
+  return isCompactClassicFirmware(firmware);
+}
+
+export function matrixOutputIndices(firmware: Firmware): readonly number[] {
+  return meterChannelIndexes(firmware).filter(index => index >= FIRST_OUTPUT);
+}
+
+function matrixOutputIndex(firmware: Firmware, channel: number): number {
+  if (!matrixOutputIndices(firmware).includes(channel)) {
+    throw new RangeError(supportsCompactMatrix(firmware) ? 'Invalid routing matrix output channel.'
+      : 'The routing matrix requires an output channel from Out1 to Out8.');
   }
   return channel - FIRST_OUTPUT;
 }
 
 function matrixAddress(firmware: Firmware, channel: number): number {
-  const output = matrixOutputIndex(channel);
+  const output = matrixOutputIndex(firmware, channel);
+  if (supportsCompactMatrix(firmware)) return 304 + 100 * output;
   return firmware === 'FIR408 V0113P' ? 576 + 108 * output : 584 + 104 * output;
 }
 
 export function matrixBlocks(firmware: Firmware, channel?: number): readonly number[] {
-  if (channel !== undefined) matrixOutputIndex(channel);
   const blocks = new Set<number>();
-  for (let output = channel ?? FIRST_OUTPUT; output <= (channel ?? CHANNEL_COUNT - 1); output++) {
+  const size = supportsCompactMatrix(firmware) ? 6 : MATRIX_ROW_SIZE;
+  for (const output of channel === undefined ? matrixOutputIndices(firmware) : [channel]) {
     const start = matrixAddress(firmware, output);
     blocks.add(Math.floor(start / BLOCK_SIZE));
-    blocks.add(Math.floor((start + MATRIX_ROW_SIZE - 1) / BLOCK_SIZE));
+    blocks.add(Math.floor((start + size - 1) / BLOCK_SIZE));
   }
   return [...blocks].sort((left, right) => left - right);
 }
@@ -712,15 +864,24 @@ export function matrixBlocks(firmware: Firmware, channel?: number): readonly num
 export function readMatrixRecord(
   firmware: Firmware, output: number, blocks: ReadonlyMap<number, Uint8Array>,
 ): Buffer | null {
-  const row = readConfigurationField(blocks, matrixAddress(firmware, output), MATRIX_ROW_SIZE);
-  if (!row) return null;
+  const compact = supportsCompactMatrix(firmware);
+  const row = readConfigurationField(blocks, matrixAddress(firmware, output), compact ? 6 : MATRIX_ROW_SIZE);
+  if (!row || compact) return row;
   // FIR stores one route byte and padding. V0104 uses the low nibble of a LE16 word.
   const mask = firmware === 'FIR408 V0113P' ? row[0] : row[0] & MATRIX_MAX_MASK;
   return Buffer.concat([Buffer.from([mask]), row.subarray(2)]);
 }
 
 export function decodeMatrixRow(index: number, record: Buffer | null): MatrixRow | null {
-  if (!record || record.length !== MATRIX_REVISION_SIZE) return null;
+  if (!record) return null;
+  if (record.length === 6) {
+    const mask = record.readUInt16LE(0);
+    const gainA = record.readUInt16LE(2);
+    const gainB = record.readUInt16LE(4);
+    if (mask > 3 || Math.max(gainA, gainB) > MATRIX_MAX_GAIN_RAW) return null;
+    return { index, mask, gainsDb: [gainDb(gainA), gainDb(gainB)], revision: record.toString('hex') };
+  }
+  if (record.length !== MATRIX_REVISION_SIZE) return null;
   const mask = record[0];
   const gains = [record.readUInt16LE(1), record.readUInt16LE(3), record.readUInt16LE(5), record.readUInt16LE(7)] as const;
   if (mask > MATRIX_MAX_MASK || gains.some(raw => raw > MATRIX_MAX_GAIN_RAW)) return null;
@@ -736,21 +897,25 @@ export interface MatrixChange {
   readonly value: Buffer;
 }
 
-export function matrixRouteWrite(output: number, mask: number): MatrixChange {
-  matrixOutputIndex(output);
-  checkInteger(mask, MATRIX_MAX_MASK, 'Route mask');
-  return { payload: requestCommand(0x3a, [output, mask]), offset: 0, value: Buffer.from([mask]) };
+export function matrixRouteWrite(output: number, mask: number, firmware: Firmware = 'DSP408 V0104'): MatrixChange {
+  matrixOutputIndex(firmware, output);
+  const compact = supportsCompactMatrix(firmware);
+  checkInteger(mask, compact ? 3 : MATRIX_MAX_MASK, 'Route mask');
+  const selector = compact ? output - 2 : output;
+  return { payload: requestCommand(0x3a, [selector, mask]), offset: 0, value: Buffer.from(compact ? [mask, 0] : [mask]) };
 }
 
 export function matrixGainWrite(firmware: Firmware, output: number, input: number, db: number): MatrixChange {
-  matrixOutputIndex(output);
-  checkInteger(input, FIRST_OUTPUT - 1, 'Input');
+  matrixOutputIndex(firmware, output);
+  const compact = supportsCompactMatrix(firmware);
+  checkInteger(input, compact ? 1 : FIRST_OUTPUT - 1, 'Input');
   if (!Number.isFinite(db) || db < -60 || db > 0) {
     throw new RangeError('Matrix gain must be between -60 and 0 dB.');
   }
-  const raw = firmware === 'DSP408 V0104' ? editorV105MatrixGain(db) : encodeGain(db);
+  const raw = firmware === 'DSP408 V0104' || compact ? editorV105MatrixGain(db) : encodeGain(db);
   const value = Buffer.from([raw & 0xff, raw >>> 8]);
-  return { payload: requestCommand(0x41, [output, input, ...value]), offset: 1 + 2 * input, value };
+  const selector = compact ? output - 2 : output;
+  return { payload: requestCommand(0x41, [selector, input, ...value]), offset: (compact ? 2 : 1) + 2 * input, value };
 }
 
 function editorV105MatrixGain(db: number): number {
@@ -763,6 +928,7 @@ function editorV105MatrixGain(db: number): number {
 }
 
 function limiterAddress(firmware: Firmware, index: number): number {
+  if (isCompactClassicFirmware(firmware)) return compactOutputDynamicsAddress(firmware, index) + OUTPUT_COMPRESSOR_RECORD_SIZE;
   if (!Number.isInteger(index) || index < FIRST_OUTPUT || index >= CHANNEL_COUNT) {
     throw new RangeError('Output limiter requires an output channel from Out1 to Out8.');
   }
@@ -771,14 +937,13 @@ function limiterAddress(firmware: Firmware, index: number): number {
 }
 
 export function limiterRecordSize(firmware: Firmware): number {
-  return firmware === 'FIR408 V0113P' ? 10 : 8;
+  return firmware === 'FIR408 V0113P' ? 10 : CLASSIC_LIMITER_RECORD_SIZE;
 }
 
 export function limiterBlocks(firmware: Firmware, index?: number): readonly number[] {
-  if (index !== undefined) limiterAddress(firmware, index);
   const blocks = new Set<number>();
   const length = limiterRecordSize(firmware);
-  for (let channel = index ?? FIRST_OUTPUT; channel <= (index ?? CHANNEL_COUNT - 1); channel++) {
+  for (const channel of index === undefined ? matrixOutputIndices(firmware) : [index]) {
     const address = limiterAddress(firmware, channel);
     blocks.add(Math.floor(address / BLOCK_SIZE));
     blocks.add(Math.floor((address + length - 1) / BLOCK_SIZE));
@@ -793,9 +958,9 @@ export function readLimiterRecord(
 }
 
 export function decodeLimiterRecord(
-  firmware: Firmware, index: number, record: Buffer | null, lan: boolean,
+  firmware: Firmware, index: number, record: Buffer | null, lan: boolean, revision = record,
 ): LimiterState | null {
-  if (!record || record.length !== limiterRecordSize(firmware)) return null;
+  if (!record || record.length !== limiterRecordSize(firmware) || !revision) return null;
   const fir = firmware === 'FIR408 V0113P';
   const ratio = fir ? record.readUInt16LE(0) : null;
   const offset = fir ? 2 : 0;
@@ -808,7 +973,7 @@ export function decodeLimiterRecord(
   return {
     index, thresholdDb, ratio, attackMs, releaseMs, kneeDb,
     writable: lan && (ratio === null || ratio <= DYNAMICS_RATIO_MAX) && kneeDb <= DYNAMICS_KNEE_MAX,
-    revision: record.toString('hex'),
+    revision: revision.toString('hex'),
   };
 }
 
@@ -841,14 +1006,17 @@ export function encodeLimiterRecord(firmware: Firmware, values: LimiterValues): 
 }
 
 function gateAddress(firmware: Firmware, index: number): number {
-  checkInteger(index, FIRST_OUTPUT - 1, 'Gate input');
-  return GATE_OFFSET + profileFor(firmware).inputRecordStride * index;
+  checkInteger(index, gateChannels(firmware).length - 1, 'Gate input');
+  return GATE_OFFSET + (isCompactClassicFirmware(firmware) ? 140 : profileFor(firmware).inputRecordStride) * index;
+}
+
+export function gateChannels(firmware: Firmware): readonly number[] {
+  return meterChannelIndexes(firmware).filter(index => index < FIRST_OUTPUT);
 }
 
 export function gateBlocks(firmware: Firmware, index?: number): readonly number[] {
-  if (index !== undefined) gateAddress(firmware, index);
   const blocks = new Set<number>();
-  for (let channel = index ?? 0; channel <= (index ?? FIRST_OUTPUT - 1); channel++) {
+  for (const channel of index === undefined ? gateChannels(firmware) : [index]) {
     const address = gateAddress(firmware, channel);
     blocks.add(Math.floor(address / BLOCK_SIZE));
     blocks.add(Math.floor((address + GATE_RECORD_SIZE - 1) / BLOCK_SIZE));
@@ -898,11 +1066,23 @@ export function encodeGateRecord(values: GateValues): Buffer {
 }
 
 export function compressorChannels(firmware: Firmware): readonly number[] {
-  if (firmware === 'FIR408 V0113P') return Array.from({ length: FIRST_OUTPUT }, (_, index) => index);
-  return Array.from({ length: CHANNEL_COUNT - FIRST_OUTPUT }, (_, index) => FIRST_OUTPUT + index);
+  if (firmware === 'FIR408 V0113P') return gateChannels(firmware);
+  return matrixOutputIndices(firmware);
+}
+
+function compactOutputDynamicsAddress(firmware: CompactClassicFirmware, index: number): number {
+  if (!matrixOutputIndices(firmware).includes(index)) throw new RangeError('Invalid dynamics output channel.');
+  return COMPACT_RATIO_START + COMPACT_OUTPUT_STRIDE * (index - FIRST_OUTPUT);
+}
+
+export function readCompactOutputDynamicsRecord(
+  firmware: CompactClassicFirmware, index: number, blocks: ReadonlyMap<number, Uint8Array>,
+): Buffer | null {
+  return readConfigurationField(blocks, compactOutputDynamicsAddress(firmware, index), COMPACT_OUTPUT_DYNAMICS_SIZE);
 }
 
 function compressorAddress(firmware: Firmware, index: number): number {
+  if (isCompactClassicFirmware(firmware)) return compactOutputDynamicsAddress(firmware, index);
   const profile = profileFor(firmware);
   if (firmware === 'FIR408 V0113P') {
     checkInteger(index, FIRST_OUTPUT - 1, 'Compressor input channel');
@@ -936,9 +1116,9 @@ export function readCompressorRecord(
 }
 
 export function decodeCompressorRecord(
-  firmware: Firmware, index: number, record: Buffer | null, lan: boolean,
+  firmware: Firmware, index: number, record: Buffer | null, lan: boolean, revision = record,
 ): CompressorState | null {
-  if (!record || record.length !== compressorRecordSize(firmware)) return null;
+  if (!record || record.length !== compressorRecordSize(firmware) || !revision) return null;
   const ratio = record.readUInt16LE(0);
   const attackMs = record.readUInt16LE(2) + 1;
   const releaseMs = record.readUInt16LE(4) + 1;
@@ -954,7 +1134,7 @@ export function decodeCompressorRecord(
     frequencyHz: frequency === null ? null : decodeFrequency(frequency),
     type, writable: lan && ratio <= DYNAMICS_RATIO_MAX && kneeDb <= DYNAMICS_KNEE_MAX &&
       (type === null || type <= COMPRESSOR_TYPE_MAX),
-    revision: record.toString('hex'),
+    revision: revision.toString('hex'),
   };
 }
 
@@ -1008,7 +1188,20 @@ export function peqBandCount(channel: number): number {
   return channel < FIRST_OUTPUT ? 8 : 9;
 }
 
+export function supportsCompactPeq(firmware: Firmware | null): firmware is CompactClassicFirmware {
+  return isCompactClassicFirmware(firmware);
+}
+
+function compactPeqGlobalAddress(firmware: CompactClassicFirmware): number {
+  return COMPACT_METERS[firmware].channels.length === 6 ? 718 : 922;
+}
+
 function peqAddress(firmware: Firmware, channel: number, band: number): number {
+  if (supportsCompactPeq(firmware)) {
+    if (!meterChannelIndexes(firmware).includes(channel)) throw new RangeError('Invalid PEQ channel.');
+    const base = channel < FIRST_OUTPUT ? 94 + 140 * channel : 316 + 100 * (channel - FIRST_OUTPUT);
+    return base + band * PEQ_RECORD_SIZE;
+  }
   const fir = firmware === 'FIR408 V0113P';
   const start = channel < FIRST_OUTPUT
     ? (fir ? 80 : 94) + (fir ? 138 : 140) * channel
@@ -1017,6 +1210,10 @@ function peqAddress(firmware: Firmware, channel: number, band: number): number {
 }
 
 function peqMaskAddress(firmware: Firmware, channel: number): number {
+  if (supportsCompactPeq(firmware)) {
+    const base = COMPACT_METERS[firmware].channels.length === 6 ? 700 : 900;
+    return base + 2 * (channel < FIRST_OUTPUT ? channel : channel - 2);
+  }
   return (firmware === 'FIR408 V0113P' ? 1436 : 1412) + 2 * channel;
 }
 
@@ -1028,6 +1225,11 @@ export function peqBlocks(firmware: Firmware, channel: number, band?: number): r
   const maskAddress = peqMaskAddress(firmware, channel);
   const blocks = new Set<number>([Math.floor(maskAddress / BLOCK_SIZE), Math.floor((maskAddress + 1) / BLOCK_SIZE)]);
   for (let block = Math.floor(start / BLOCK_SIZE); block <= Math.floor(end / BLOCK_SIZE); block++) blocks.add(block);
+  if (supportsCompactPeq(firmware)) {
+    const global = compactPeqGlobalAddress(firmware);
+    blocks.add(Math.floor(global / BLOCK_SIZE));
+    blocks.add(Math.floor((global + 3) / BLOCK_SIZE));
+  }
   return [...blocks].sort((left, right) => left - right);
 }
 
@@ -1037,11 +1239,37 @@ export function readPeqRecord(
   const record = readConfigurationField(blocks, peqAddress(firmware, channel, band), PEQ_RECORD_SIZE);
   const mask = readConfigurationField(blocks, peqMaskAddress(firmware, channel), 2);
   if (!record || !mask) return null;
-  return Buffer.concat([record, Buffer.from([(mask.readUInt16LE() >>> band) & 1])]);
+  const flags = [(mask.readUInt16LE() >>> band) & 1];
+  if (supportsCompactPeq(firmware)) {
+    const output = channel >= FIRST_OUTPUT;
+    const global = readConfigurationField(blocks, compactPeqGlobalAddress(firmware) + (output ? 2 : 0), 2);
+    if (!global) return null;
+    flags.push((global.readUInt16LE() >>> (output ? channel - FIRST_OUTPUT : channel)) & 1);
+  }
+  return Buffer.concat([record, Buffer.from(flags)]);
+}
+
+export function readCompactPeqState(
+  firmware: CompactClassicFirmware, channel: number, blocks: ReadonlyMap<number, Uint8Array>,
+): Buffer | null {
+  const records = readConfigurationField(blocks, peqAddress(firmware, channel, 0), peqBandCount(channel) * PEQ_RECORD_SIZE);
+  const mask = readConfigurationField(blocks, peqMaskAddress(firmware, channel), 2);
+  const global = readConfigurationField(blocks, compactPeqGlobalAddress(firmware), 4);
+  return records && mask && global ? Buffer.concat([records, mask, global]) : null;
+}
+
+export function expectedCompactPeqState(before: Buffer, band: number, target: Buffer): Buffer {
+  const expected = Buffer.from(before);
+  target.copy(expected, band * PEQ_RECORD_SIZE, 0, PEQ_RECORD_SIZE);
+  const offset = before.length - 6;
+  const mask = before.readUInt16LE(offset);
+  const bit = 1 << band;
+  expected.writeUInt16LE(target[PEQ_RECORD_SIZE] ? mask | bit : mask & ~bit, offset);
+  return expected;
 }
 
 export function decodePeqRecord(index: number, record: Buffer | null): PeqBand | null {
-  if (!record || record.length !== PEQ_RECORD_SIZE + 1) return null;
+  if (!record || (record.length !== PEQ_RECORD_SIZE + 1 && record.length !== PEQ_RECORD_SIZE + 2)) return null;
   const gain = record.readUInt16LE(0);
   const frequency = record.readUInt16LE(2);
   const qRaw = record[4];
@@ -1050,10 +1278,11 @@ export function decodePeqRecord(index: number, record: Buffer | null): PeqBand |
   return {
     index, frequencyHz: decodeFrequency(frequency), gainDb: (gain - PEQ_GAIN_OFFSET) / 10,
     q: Math.max(0.4, 128 / Math.pow(1.0596, MAX_PEQ_Q_RAW - qRaw)), filterType, bypassed: record[6] === 1, revision: record.toString('hex'),
+    ...(record.length === PEQ_RECORD_SIZE + 2 ? { globalBypassed: record[7] === 1 } : {}),
   };
 }
 
-export function encodePeqTarget(values: PeqValues): Buffer {
+export function encodePeqTarget(values: PeqValues, compact = false): Buffer {
   if (!values || typeof values !== 'object') throw new TypeError('Invalid PEQ values.');
   const { frequencyHz, gainDb, q, filterType, bypassed } = values;
   const frequency = encodeFrequency(frequencyHz, 'PEQ');
@@ -1068,7 +1297,9 @@ export function encodePeqTarget(values: PeqValues): Buffer {
   const closerToNext = position.toFixed(10).slice(-10)[0] >= '5';
   const qRaw = MAX_PEQ_Q_RAW - Math.trunc(position + Number(closerToNext));
   const target = Buffer.from([0, 0, 0, 0, qRaw, type, Number(bypassed)]);
-  target.writeUInt16LE(Math.round((gainDb + 12) * 10), 0);
+  // The compact editor truncates the signed tenths before adding the offset.
+  const gain = compact ? Math.trunc(gainDb * 10) + PEQ_GAIN_OFFSET : Math.round((gainDb + 12) * 10);
+  target.writeUInt16LE(gain, 0);
   target.writeUInt16LE(frequency, 2);
   return target;
 }
@@ -1113,6 +1344,10 @@ export function decodeChannelSettings(
 
 export function gainWrite(firmware: Firmware, channel: number, value: number): { payload: Buffer; normalized: number } {
   profileFor(firmware);
+  return gainCommand(channel, value);
+}
+
+function gainCommand(channel: number, value: number): { payload: Buffer; normalized: number } {
   checkInteger(channel, CHANNEL_COUNT - 1, 'Channel');
   if (!Number.isFinite(value) || value < -60 || value > 12) {
     throw new RangeError('Gain must be between -60 and 12 dB');
@@ -1123,6 +1358,10 @@ export function gainWrite(firmware: Firmware, channel: number, value: number): {
 
 export function muteWrite(firmware: Firmware, channel: number, value: boolean): Buffer {
   profileFor(firmware);
+  return muteCommand(channel, value);
+}
+
+function muteCommand(channel: number, value: boolean): Buffer {
   checkInteger(channel, CHANNEL_COUNT - 1, 'Channel');
   if (typeof value !== 'boolean') throw new TypeError('Mute must be a boolean');
   return requestCommand(0x35, [channel, value ? 1 : 0]);
@@ -1136,7 +1375,7 @@ function firMeterLevel(raw: number, fraction: number): number {
 
 function classicDynamicsAddresses(firmware: Firmware, channel: number): readonly [number, number] {
   if (isCompactClassicFirmware(firmware)) {
-    const ratio = COMPACT_RATIO_START + (channel - FIRST_OUTPUT) * COMPACT_OUTPUT_STRIDE;
+    const ratio = compactOutputDynamicsAddress(firmware, channel);
     return [ratio, ratio + COMPACT_LIMITER_OFFSET];
   }
   return [

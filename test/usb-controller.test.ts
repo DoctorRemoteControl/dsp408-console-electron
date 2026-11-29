@@ -173,12 +173,12 @@ for (const name of ['4x4MINI V010', '4x4MINIPRO V010'] as const) {
 }
 
 for (const firmware of ['DSP204 V0104', 'DSP204 V0104P', 'DSP206 V0104', 'DSP206 V0104P'] as const) {
-  test(`${firmware} USB offers native read-only meters at their physical indexes`, async t => {
+  test(`${firmware} USB offers native read-only meters and supported crossovers`, async t => {
     const meter = Buffer.alloc(42);
     Buffer.from('01002740353f3a353f3b404000ffffffb43fcf', 'hex').copy(meter);
     meter[40] = 1;
     meter[41] = 2;
-    const configuration = new Map([[371, 1], [486, 220]]);
+    const configuration = new Map([[371, 1], [486, 220], [310, 170], [312, 215], [314, 10], [315, 20]]);
     const { controller, requests } = simulatedUsb(firmware, 'normal', '/dev/hidraw9', true,
       configuration, meter);
     t.after(() => controller.disconnect());
@@ -195,10 +195,28 @@ for (const firmware of ['DSP204 V0104', 'DSP204 V0104P', 'DSP206 V0104', 'DSP206
     assert.equal(out1.panelLimit, true);
     assert.equal(out2.limiter, true);
     assert.equal(out2.panelLimit, false);
+    const crossoverBlocks = [2, 5, ...Array.from({length: outputs}, (_, i) => 6 + 2 * i)];
+    assert.equal(out1.crossover?.revision, 'aa00d7000a14');
+    assert.equal(out1.crossover?.lp.mode, 'lr48');
+    assert.equal(out1.crossover?.lp.writable, false);
+    await assert.rejects(controller.setCrossover(4, 'hp', 1000, 'lr24', 'aa00d7000a14'), /read-only/i);
+    await assert.rejects(controller.getMatrix(), /read-only/i);
+    await assert.rejects(controller.setRoute(4, 0, '010050001801'), /read-only/i);
+    await assert.rejects(controller.getGates(), /read-only/i);
+    await assert.rejects(controller.getCompressors(), /read-only/i);
+    await assert.rejects(controller.getLimiters(), /read-only/i);
+    await assert.rejects(controller.setGate(0, { thresholdDb: -80, attackMs: 10, releaseMs: 50, holdMs: 20 }, '00'), /read-only/i);
+    await assert.rejects(controller.setCompressor(4,
+      { thresholdDb: -6, ratio: 4, attackMs: 10, releaseMs: 50, kneeDb: 4, frequencyHz: null, type: null }, '00'), /read-only/i);
+    await assert.rejects(controller.setLimiter(4,
+      { thresholdDb: 0, ratio: null, attackMs: 10, releaseMs: 50, kneeDb: 4 }, '00'), /read-only/i);
+    await assert.rejects(controller.getPeq(4), /read-only/i);
+    await assert.rejects(controller.setPeq(4, 0,
+      {gainDb: 0, frequencyHz: 1000, q: 3, filterType: 'peak', bypassed: false}, '00'), /read-only/i);
     await assert.rejects(controller.setGain(4, -6), /read-only/i);
     await assert.rejects(controller.getPresets(), /read-only/i);
     assert.deepEqual(requests.map(request => [...request.subarray(3)]),
-      [[0x10], [0x13], ...gateBlocks.map(block => [0x27, block]), [0x40]]);
+      [[0x10], [0x13], ...gateBlocks.concat(crossoverBlocks).map(block => [0x27, block]), [0x40]]);
   });
 }
 

@@ -7,6 +7,7 @@ const peqChannel = document.querySelector("#peq-channel");
 const peqRefresh = document.querySelector("#peq-refresh");
 const peqStatus = document.querySelector("#peq-status");
 const peqReadOnly = document.querySelector("#peq-read-only");
+const peqGlobalBypass = document.querySelector("#peq-global-bypass");
 const peqList = document.querySelector("#peq-band-list");
 const peqEditor = document.querySelector("#peq-editor");
 const peqEditorTitle = document.querySelector("#peq-editor-title");
@@ -60,8 +61,15 @@ function makePeqRow(index) {
 const peqRows = Array.from({ length: 9 }, (_, index) => makePeqRow(index));
 
 function supportsPeq() {
-  return typeof api?.getPeq === "function" && settingsAvailable()
+  const compactLan = snapshot.phase === "connected" && snapshot.transport === "tcp"
+    && compactClassicFirmwares.has(snapshot.firmware);
+  return typeof api?.getPeq === "function" && (settingsAvailable() || compactLan)
     && (snapshot.transport === "tcp" || snapshot.transport === "usb");
+}
+
+function canWritePeq() {
+  return supportsPeq() && snapshot.transport === "tcp" && !activeCommand && !readError
+    && !snapshot.awaitingFreshMeters && typeof api?.setPeq === "function";
 }
 
 function localizePeq() {
@@ -80,6 +88,11 @@ function localizePeq() {
 
 function renderPeqChannels() {
   const channels = snapshot.channels;
+  if (channels.length && !channels.some(channel => channel.index === peqChannelIndex)) {
+    peqChannelIndex = channels[0].index;
+    peqBandIndex = 0;
+    resetPeqView();
+  }
   const labels = channels.map(({ name, label }) => label && label !== name ? `${name} · ${label}` : name);
   if (channels.length === peqChannel.options.length && channels.every(({ index }, slot) =>
     peqChannel.options[slot].text === labels[slot] && peqChannel.options[slot].value === String(index))) return;
@@ -200,6 +213,11 @@ function renderPeq(status) {
   peqChannel.disabled = Boolean(activeCommand || readError);
   peqRefresh.disabled = Boolean(activeCommand || readError || peqReading);
   peqReadOnly.hidden = snapshot.transport !== "usb";
+  const global = peqBands?.find(band => typeof band?.globalBypassed === "boolean")?.globalBypassed;
+  peqGlobalBypass.hidden = typeof global !== "boolean";
+  if (!peqGlobalBypass.hidden) {
+    setText(peqGlobalBypass, translate("peqGlobalBypass", { state: translate(global ? "peqYes" : "peqNo") }));
+  }
 
   peqList.hidden = !peqBands || Boolean(readError);
   if (!peqList.hidden) renderPeqRows();
@@ -208,7 +226,7 @@ function renderPeq(status) {
   peqEditor.hidden = !canShowEditor;
   if (canShowEditor) {
     setText(peqEditorTitle, translate("peqBandName", { band: peqBandIndex + 1 }));
-    renderPeqFields(band, canWrite() && typeof api.setPeq === "function");
+    renderPeqFields(band, canWritePeq());
   } else {
     for (const { field } of Object.values(peqNumbers)) field.disabled = true;
     peqFilter.disabled = peqBypass.disabled = peqApply.disabled = true;
@@ -226,7 +244,7 @@ function renderPeq(status) {
 }
 
 function editPeq(key, value) {
-  if (peqEditor.hidden || !canWrite()) return;
+  if (peqEditor.hidden || !canWritePeq()) return;
   peqDraft[key] = value;
   if (peqInvalid === key) peqInvalid = null;
   if (feedback?.peq) feedback = null;
@@ -258,6 +276,12 @@ function peqValues() {
 function updatePeqReadback(command, band) {
   const { epoch, index, bandIndex } = command;
   if (!peqSelectionCurrent(epoch, index) || !peqBands || peqBandIndex !== bandIndex) return;
+  if (typeof band?.globalBypassed === "boolean") {
+    const global = band.globalBypassed ? "01" : "00";
+    peqBands = peqBands.map(value => value && {
+      ...value, globalBypassed: band.globalBypassed, revision: value.revision.slice(0, -2) + global,
+    });
+  }
   peqBands[bandIndex] = band;
   peqDraft = {};
   peqInvalid = null;
@@ -265,7 +289,7 @@ function updatePeqReadback(command, band) {
 
 function applyPeq(event) {
   event.preventDefault();
-  if (peqApply.disabled || !canWrite() || peqEditor.hidden || peqChannel.value !== String(peqChannelIndex)) return;
+  if (peqApply.disabled || !canWritePeq() || peqEditor.hidden || peqChannel.value !== String(peqChannelIndex)) return;
 
   const values = peqValues();
   if (!values) return;

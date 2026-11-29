@@ -6,6 +6,7 @@ const settingsClose = document.querySelector("#close-channel-settings");
 const settingsChannel = document.querySelector("#settings-channel");
 const settingsStatus = document.querySelector("#settings-status");
 const settingsReadOnly = document.querySelector("#settings-read-only");
+const settingsTiming = document.querySelector(".settings-timing");
 const crossoverSection = document.querySelector("#settings-crossover");
 const passTemplate = document.querySelector("#crossover-pass-template");
 
@@ -76,10 +77,19 @@ function makePassEditor(pass) {
 const passEditors = { hp: makePassEditor("hp"), lp: makePassEditor("lp") };
 
 function supportsChannelSettings(source) {
+  if (source.phase === "connected" && compactClassicFirmwares.has(source.firmware)) {
+    return compactScalarControls(source) || source.channels.some(channel => channel.crossover != null);
+  }
   return settingsAvailable(source) && (source.transport === "usb" || (source.transport === "tcp"
     && source.channels.some((channel) => channel.delayWritable || channel.polarityWritable || channel.crossover ||
       hasFirOutputPath(source, channel) ||
       (typeof api?.setChannelName === "function" && channelNameRevision(channel)))));
+}
+
+function canWriteCrossover() {
+  return canWrite() || (typeof api?.setCrossover === "function" && !activeCommand && !readError
+    && !snapshot.awaitingFreshMeters && snapshot.phase === "connected" && snapshot.transport === "tcp"
+    && compactClassicFirmwares.has(snapshot.firmware));
 }
 
 function resetChannelSettingsDrafts() {
@@ -155,6 +165,10 @@ function renderSettingsChannels() {
   const labels = snapshot.channels.map(({ index, name, label }) => ({
     index, label: label && label !== name ? `${name} · ${label}` : name,
   }));
+  if (labels.length && !labels.some(({ index }) => index === settingsIndex)) {
+    settingsIndex = labels[0].index;
+    resetChannelSettingsDrafts();
+  }
   if (labels.length === settingsChannel.options.length && labels.every(({ index }, slot) =>
     settingsChannel.options[slot].value === String(index))) {
     for (const [slot, { label }] of labels.entries()) setText(settingsChannel.options[slot], label);
@@ -250,8 +264,12 @@ function renderChannelSettings(status, writeReady) {
   if (!settingsDialog.open) return;
   renderSettingsChannels();
 
+  const compact = compactClassicFirmwares.has(snapshot.firmware);
   const readOnly = snapshot.transport === "usb";
   const editReady = writeReady && !readOnly;
+  settingsTiming.hidden = compact && !compactScalarControls();
+  settingsPolarity.form.hidden = compact;
+  setText(settingsReadOnly, translate(compact ? "crossoverReadOnly" : "usbChannelSettingsReadOnly"));
   settingsDialog.dataset.readOnly = String(readOnly);
   settingsReadOnly.hidden = !readOnly;
   const channel = readError ? undefined : snapshotChannel(settingsIndex);
@@ -263,7 +281,7 @@ function renderChannelSettings(status, writeReady) {
     : "";
   const delayDraft = settingsDrafts.delay;
   const polarityDraft = settingsDrafts.polarity;
-  const delayEditable = editReady && channel?.delayWritable && delay !== "";
+  const delayEditable = !readOnly && canWriteScalar() && channel?.delayWritable && delay !== "";
   const polarityEditable = editReady && channel?.polarityWritable && polarity !== "";
 
   setText(settingsDelay.current, delay ? `${delay} ms` : "—");
@@ -277,7 +295,7 @@ function renderChannelSettings(status, writeReady) {
   settingsPolarity.apply.disabled = !polarityEditable || !polarityDraft;
   settingsChannel.disabled = !readOnly && Boolean(activeCommand);
   crossoverSection.hidden = !channel?.crossover;
-  for (const pass of Object.keys(passEditors)) renderPass(pass, channel?.crossover, editReady);
+  for (const pass of Object.keys(passEditors)) renderPass(pass, channel?.crossover, !readOnly && canWriteCrossover());
 
   settingsStatus.hidden = !activeCommand && !feedback?.settings && !snapshot.awaitingFreshMeters && !readError;
   settingsStatus.dataset.state = status.tone;
@@ -347,7 +365,7 @@ function applySettingsName(event) {
 
 function editPass(pass, field, value) {
   const crossover = snapshotChannel(settingsIndex)?.crossover;
-  if (!canWrite() || !crossover?.[pass].writable) return;
+  if (!canWriteCrossover() || !crossover?.[pass].writable) return;
   const draft = settingsDrafts[pass] ?? { revision: crossover.revision };
   draft[field] = value;
   if (field === "frequency") draft.invalid = false;
@@ -362,7 +380,7 @@ function settingsError(key, variables) {
 
 function applyPass(event, pass) {
   event.preventDefault();
-  if (snapshot.transport !== "tcp" || passEditors[pass].apply.disabled) return;
+  if (snapshot.transport !== "tcp" || !canWriteCrossover() || passEditors[pass].apply.disabled) return;
 
   const channel = snapshotChannel(settingsIndex);
   const crossover = channel.crossover;
@@ -506,7 +524,7 @@ settingsName.field.addEventListener("keydown", (event) => {
 settingsName.form.addEventListener("submit", applySettingsName);
 settingsDelay.field.addEventListener("input", () => {
   const channel = snapshotChannel(settingsIndex);
-  if (!canWrite() || !channel?.delayWritable) return;
+  if (!canWriteScalar() || !channel?.delayWritable) return;
   settingsDrafts.delay = { value: settingsDelay.field.value, baseline: channel.delayMs };
   render();
 });

@@ -17,6 +17,7 @@
   <script src="./compressors.js" defer></script>
   <script src="./fir-generator.js" defer></script>
   <script src="./fir-export.js" defer></script>
+  <script src="./test-tone.js" defer></script>
   <script src="./app.js" defer></script>
 </head>
 <body>
@@ -79,6 +80,7 @@
       </div>
       <div class="connection-footer">
         <p id="status-message" class="status-message" role="status">Connect to a DSP on the local network.</p>
+        <button id="open-test-tone" type="button" aria-haspopup="dialog" data-i18n="testToneTitle" hidden>Test tone</button>
         <button id="open-presets" type="button" aria-haspopup="dialog" data-i18n="presetDirectory" hidden>Presets</button>
       </div>
       <p id="meter-status" class="status-message" data-state="pending" role="status" hidden></p>
@@ -109,6 +111,29 @@
       <div id="outputs" class="channel-grid"></div>
     </section>
   </main>
+
+  <dialog id="test-tone-dialog" aria-labelledby="test-tone-title">
+    <header class="settings-header">
+      <h2 id="test-tone-title" data-i18n="testToneTitle">Test tone</h2>
+      <div class="matrix-actions">
+        <button id="test-tone-refresh" type="button" data-i18n="testToneRefresh">Refresh</button>
+        <button id="close-test-tone" type="button" autofocus data-i18n="close">Close</button>
+      </div>
+    </header>
+    <p id="test-tone-current" class="status-message" hidden></p>
+    <form id="test-tone-form" class="settings-form settings-controls settings-filter-controls" hidden>
+      <div class="field">
+        <label for="test-tone-source" data-i18n="testToneSource">Source</label>
+        <select id="test-tone-source" disabled></select>
+      </div>
+      <div class="field">
+        <label for="test-tone-sine" data-i18n="testToneFrequency">Sine frequency</label>
+        <select id="test-tone-sine" disabled></select>
+      </div>
+      <button id="test-tone-apply" class="apply" type="submit" data-i18n="apply" disabled>Apply</button>
+    </form>
+    <p id="test-tone-status" class="status-message" role="status" hidden></p>
+  </dialog>
 
   <dialog id="fir-export-dialog" aria-labelledby="fir-export-title" aria-describedby="fir-export-description">
     <header class="settings-header">
@@ -427,6 +452,7 @@
       </div>
     </header>
     <p id="matrix-status" class="status-message" role="status" hidden></p>
+    <p id="matrix-invalid-rows" class="status-message" data-i18n="matrixInvalidRows" hidden>Rows with unsupported stored routing or gain values are unavailable.</p>
     <p id="matrix-read-only" class="status-message" data-i18n="matrixReadOnly" hidden>Routing and matrix gain are read-only over USB.</p>
     <div class="matrix-table-wrap">
       <table id="matrix-table" aria-labelledby="matrix-title" hidden>
@@ -485,6 +511,7 @@
       <button id="peq-refresh" type="button" data-i18n="peqRefresh">Refresh bands</button>
     </div>
     <p id="peq-status" class="status-message" role="status" hidden></p>
+    <p id="peq-global-bypass" class="status-message" hidden></p>
     <p id="peq-read-only" class="status-message" data-i18n="peqReadOnly" hidden>Equalizer settings are read-only over USB.</p>
     <div class="peq-table-wrap">
       <table id="peq-band-list" aria-labelledby="peq-title" hidden>

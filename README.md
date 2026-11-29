@@ -5,17 +5,52 @@ The application connects directly over Ethernet or USB HID on Linux and
 Windows x64 and displays live levels, gain and mute for all twelve channels. After a supported write,
 it reads the stored parameter back from the DSP and shows the actual value.
 
-DSP408 V0104P opens in read-only meter mode over Ethernet or USB HID.
-It shows live levels, CLIP and the panel LIMIT indicator. The ratio and
-threshold words used for LIMIT are read at connection time.
+## Firmware support
 
-DSP204 and DSP206 V0104 and V0104P also open read-only meter sessions over
+| Firmware | Ethernet | USB HID reads on Linux and Windows x64 |
+| --- | --- | --- |
+| DSP408 V0104 | Live meters, settings reads and supported edits | Live meters and settings reads |
+| FIR408 V0113P | Live meters, settings reads and supported edits | Live meters and settings reads |
+| DSP204 and DSP206 V0104 / V0104P | Live meters and checked gain, mute, delay, crossover, PEQ, routing matrix, input gate, output compressor, limiter and test tone edits | Live meters and crossover reads |
+| DSP408 V0104P | Live meters | Live meters |
+| `4x4MINI V010` and `4x4MINIPRO V010` | — | Live meters |
+
+The Linux USB write exception is FIR408 V0113P Out8 gain.
+
+DSP204 and DSP206 V0104 and V0104P also show live meters over
 Ethernet or USB HID. The DSP204 displays InA, InB and Out1–Out4. The DSP206
 displays InA, InB and Out1–Out6. These profiles use the firmware's Float32
 level and CLIP thresholds. The shared packed threshold leaves CLIP unknown.
-The app reads only the configuration blocks containing the compressor ratios
+For LIMIT, the app reads the blocks containing the compressor ratios
 and limiter thresholds at connection time. Those values gate the raw
-activity for the panel LIMIT indicator. Reconnect to refresh the stored values.
+activity for the panel LIMIT indicator. Reading or editing the output dynamics
+records over Ethernet also refreshes these values.
+**Channel settings** shows the stored high-pass and low-pass filters over
+Ethernet and USB. On Ethernet, you can edit either pass on an unlinked
+channel. The app checks the stored pair and the link settings before writing
+and verifies them after the DSP acknowledges the change. Over Ethernet, the
+channel cards provide gain and mute, and **Channel settings** provides delay.
+These edits require an unlinked channel and verify the stored fields after
+the DSP acknowledgment. Over Ethernet, **Parametric EQ** shows eight bands
+for each input and nine for each output. Edit individual bands on unlinked
+channels. The PEQ dialog also displays the channel-wide bypass state.
+PEQ gain is truncated toward zero in 0.1 dB steps.
+The Ethernet routing matrix shows InA and InB and the detected model's
+physical outputs. Route and crosspoint gain changes affect the selected
+output, including when that output is linked.
+The Ethernet dynamics dialogs cover **Input gates** for InA and InB and
+**Output compressors** and **Output limiters** for each physical output.
+Threshold uses 0.5 dB steps. Each edit requires an unlinked target and checks
+the full gate record or both output dynamics records and their bank's link
+words before and after the write. The compact limiter has a fixed ratio.
+Open **Test tone** to read the global source and stored sine frequency.
+Choose **Analog input**, **Pink noise**, **White noise**, or **Sine**. The 31
+sine frequencies range from 20 Hz to 20 kHz. Use **Apply** to send the change.
+A source-only edit retains the current selector. **Analog input** restores
+the input path and resets an invalid selector to 20 Hz. Choosing a sine
+frequency explicitly sets both source and selector. The app verifies both
+stored values after the DSP acknowledgment and closes the connection if
+it cannot confirm them. Test tone control requires Ethernet.
 
 The Mini and Mini Pro firmware IDs `4x4MINI V010` and `4x4MINIPRO V010`
 open a USB meter-only view with four inputs and four outputs. The view shows
@@ -129,14 +164,13 @@ The editor reloads a band before writing, shows any intervening changes for
 review, and verifies the DSP acknowledgment, stored band fields and its own
 bypass bit after each write.
 
-The **Routing matrix** view reads the eight output rows on demand over
-Ethernet or USB. Each row shows the four input assignments and their
-crosspoint gains. To edit over Ethernet, choose the inputs that feed an
+The **Routing matrix** view reads the physical output rows on demand.
+Each row shows the input assignments and their crosspoint gains. To edit over Ethernet, choose the inputs that feed an
 output or adjust one crosspoint gain between −60 and 0 dB. The DSP408 V0104
 truncates typed gains according to its editor's steps. The FIR408 V0113P
 rounds to the nearest gain step. A write first checks the current row against
 the editor, then verifies the DSP acknowledgment and reads back the whole
-row. USB displays the matrix read-only.
+row. USB displays the matrix read-only on DSP408 V0104 and FIR408 V0113P.
 
 The **Input gates** view reads threshold, attack, release and hold for
 InA through InD on demand over Ethernet or USB. It supports DSP408 V0104
@@ -196,9 +230,10 @@ sudo setfacl -m "u:$(id -un):rw" /dev/hidrawN
 Refresh the list after changing permissions. Use one active application
 session per DSP.
 
-The **Channel settings** dialog shows delay and polarity for all channels.
-It shows high-pass and low-pass crossover on all DSP408 V0104 channels and
-on FIR408 V0113P outputs. The dialog displays read-only values over USB.
+The **Channel settings** dialog shows delay and polarity on DSP408 V0104 and
+FIR408 V0113P. USB crossover reads cover every physical DSP204 and DSP206
+V0104 or V0104P channel, every DSP408 V0104 channel, and FIR408 V0113P
+outputs.
 
 ## Build and run the Linux application
 
@@ -229,8 +264,8 @@ The portable build requires `zip` and `tar` on Unix. On Windows it uses
 from the extracted folder. Keep the executable and its accompanying folders together.
 Use **Ethernet** for direct network control. In **USB** mode, select **Refresh**
 after connecting a DSP, choose it, and select **Connect**. Windows USB
-displays live levels and also reads channel settings on DSP408 V0104 and
-FIR408 V0113P. Gain and mute controls are disabled in this mode.
+displays live levels and reads the settings shown in the
+[firmware table](#firmware-support). Windows USB settings are read-only.
 
 To also build the unsigned installer, install NSIS 3.10 with the x64 stubs
 and run `npm run package:windows -- --installer`. The setup installs for the
@@ -255,7 +290,9 @@ The tests cover reference frames, firmware-specific decoding, simulated
 sessions over TCP and USB HID, and FIR coefficient export. Gain and mute
 tests cover successful readback, mismatched readback, and communication
 failures. USB tests also check report boundaries, device selection, and
-restricted writes.
+restricted writes. DSP204 and DSP206 LAN crossover and dynamics edits also
+passed loopbacks against the original V0104 and V0104P ARM firmware. Physical
+checks on those two models are pending.
 
 The [GitHub Actions workflow](.github/workflows/verify.yml) runs the
 tests on Linux and Windows. The Windows job also builds and checks the

@@ -123,7 +123,7 @@ test('V0104 live meters use verified limiter words from startup and refreshed co
 });
 
 for (const firmware of ['DSP204 V0104', 'DSP204 V0104P', 'DSP206 V0104', 'DSP206 V0104P'] as const) {
-  test(`${firmware} LAN session publishes only physical meters and gate reads`, async t => {
+  test(`${firmware} LAN session publishes physical meters and supported crossover reads`, async t => {
     const outputs = firmware.startsWith('DSP204') ? 4 : 6;
     const gateBlocks = outputs === 4 ? [7, 9, 11, 13] : [7, 9, 11, 13, 15, 17];
     let meterReads = 0;
@@ -138,6 +138,8 @@ for (const firmware of ['DSP204 V0104', 'DSP204 V0104P', 'DSP206 V0104', 'DSP206
       }
       if (request[3] === 0x27 && response) {
         const payload = response.subarray(2, -3);
+        if (request[4] === 2) Buffer.from('aa00d7000a14', 'hex').copy(payload, 47);
+        if (request[4] === 6 + 2 * (outputs - 1)) Buffer.from('d200ee00030f', 'hex').copy(payload, 15);
         if (request[4] === 7) payload.writeUInt16LE(0x100, 25);
         if (request[4] === 9) payload.writeUInt16LE(220, 41);
         return encodeFrame(payload);
@@ -154,16 +156,20 @@ for (const firmware of ['DSP204 V0104', 'DSP204 V0104P', 'DSP206 V0104', 'DSP206
     assert.deepEqual(snapshot.channels.slice(0, 3).map(channel => channel.clip), [false, null, false]);
     assert.deepEqual(snapshot.channels.slice(2).map(channel => channel.panelLimit),
       [true, ...Array(outputs - 1).fill(false)]);
-    assert.ok(snapshot.channels.every(channel => channel.gainDb === null && channel.muted === null &&
-      !channel.gainWritable && !channel.muteWritable && !channel.delayWritable && !channel.polarityWritable));
-    await assert.rejects(controller.setGain(4, -6), /read-only/i);
-    await assert.rejects(controller.setMute(4, true), /read-only/i);
-    await assert.rejects(controller.getPeq(4), /read-only/i);
+    assert.ok(snapshot.channels.every(channel => Number.isFinite(channel.gainDb) && typeof channel.muted === 'boolean' &&
+      channel.gainWritable && channel.muteWritable && channel.delayWritable && !channel.polarityWritable));
+    const crossoverBlocks = [2, 5, ...Array.from({length: outputs}, (_, i) => 6 + 2 * i)];
+    assert.equal(snapshot.channels[0].crossover?.revision, 'aa00d7000a14');
+    assert.equal(snapshot.channels[0].crossover?.hp.mode, 'lr24');
+    assert.equal(snapshot.channels[0].crossover?.hp.writable, true);
+    assert.equal(snapshot.channels.at(-1)?.crossover?.revision, 'd200ee00030f');
+    await assert.rejects(controller.setPolarity(4, true), /read-only/i);
+    await assert.rejects(controller.getPeq(2), /channel/i);
     await assert.rejects(controller.getPresets(), /read-only/i);
     await assert.rejects(controller.recallPreset(1, ''), /read-only/i);
     await waitFor(() => controller.getSnapshot().channels[2]?.clip === true, 'a fresh compact output sample');
     assert.deepEqual(peer.requests.filter(request => request[3] !== 0x40).map(request => [...request.subarray(3)]),
-      [[0x10], [0x13], ...gateBlocks.map(block => [0x27, block])]);
+      [[0x10], [0x13], ...gateBlocks.concat(crossoverBlocks, [3]).map(block => [0x27, block])]);
   });
 }
 

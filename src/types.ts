@@ -2,6 +2,15 @@ export type MiniFirmware = '4x4MINI V010' | '4x4MINIPRO V010';
 export type CompactClassicFirmware = `${'DSP204' | 'DSP206'} ${'V0104' | 'V0104P'}`;
 export type Firmware = 'DSP408 V0104' | 'DSP408 V0104P' | 'FIR408 V0113P' | CompactClassicFirmware | MiniFirmware;
 
+export type TestToneSource = 0 | 1 | 2 | 3;
+
+export interface TestToneState {
+  readonly sourceRaw: number;
+  readonly sineSelectorRaw: number;
+  readonly sineFrequencyHz: number | null;
+  readonly sineFrequenciesHz: readonly number[];
+}
+
 export interface MiniInputFlags {
   signal: boolean | null;
   clip: boolean | null;
@@ -69,6 +78,7 @@ export interface PeqValues {
 
 export interface PeqBand extends PeqValues {
   readonly index: number;
+  readonly globalBypassed?: boolean;
   readonly revision: string;
 }
 
@@ -80,7 +90,7 @@ export interface PeqEditResult {
 export interface MatrixRow {
   readonly index: number;
   readonly mask: number;
-  readonly gainsDb: readonly [number, number, number, number];
+  readonly gainsDb: readonly [number, number] | readonly [number, number, number, number];
   readonly revision: string;
 }
 
@@ -235,6 +245,7 @@ export interface Snapshot {
   phase: ConnectionPhase;
   firmware: Firmware | null;
   activePreset: ActivePreset | null;
+  testTone: TestToneState | null;
   transport: TransportKind | null;
   channels: readonly ChannelState[];
   miniInput?: MiniInputFlags;
@@ -259,6 +270,9 @@ export interface DesktopApi {
   getPresets(): Promise<PresetDirectory>;
   recallPreset(slot: number, expectedRevision: string): Promise<PresetChangeResult>;
   storePreset(slot: number, name: string, expectedRevision: string, overwrite: boolean): Promise<PresetChangeResult>;
+  getTestTone(): Promise<Snapshot>;
+  setTestToneSource(source: TestToneSource): Promise<Snapshot>;
+  setTestToneSine(selector: number): Promise<Snapshot>;
   getLimiters(): Promise<(LimiterState | null)[]>;
   setLimiter(output: number, values: LimiterValues, expectedRevision: string): Promise<LimiterEditResult>;
   getGates(): Promise<(GateState | null)[]>;

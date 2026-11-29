@@ -51,7 +51,7 @@ const limiterTableRows = Array.from({ length: limiterOutputCount }, (_, slot) =>
 });
 
 function supportsLimiters() {
-  return typeof api?.getLimiters === "function" && settingsAvailable()
+  return typeof api?.getLimiters === "function" && dynamicsControls()
     && (snapshot.transport === "tcp" || snapshot.transport === "usb");
 }
 
@@ -101,8 +101,11 @@ async function loadLimiters() {
   try {
     const records = await api.getLimiters();
     if (!limiterViewCurrent(epoch)) return;
-    limiterRows = Array.from({ length: limiterOutputCount }, (_, slot) =>
+    const count = compactDynamicsControls()
+      ? snapshot.channels.filter(channel => channel.index >= limiterFirstOutput).length : limiterOutputCount;
+    limiterRows = Array.from({ length: count }, (_, slot) =>
       records[slot]?.index === limiterFirstOutput + slot ? records[slot] : null);
+    if (limiterSelectedOutput >= limiterFirstOutput + count) limiterSelectedOutput = limiterFirstOutput;
   } catch (error) {
     if (limiterViewCurrent(epoch)) limiterReadError = errorMessage(error);
   } finally {
@@ -128,7 +131,7 @@ function limiterWritable(record) {
 }
 
 function canEditLimiter() {
-  return limiterDialog.open && snapshot.transport === "tcp" && canWrite() &&
+  return limiterDialog.open && snapshot.transport === "tcp" && canWriteDynamics() &&
     typeof api.setLimiter === "function" && limiterWritable(limiterRow());
 }
 
@@ -151,6 +154,8 @@ function renderLimiterTable() {
   const showRatio = limiterHasRatio();
   limiterRatioHeading.hidden = !showRatio;
   for (const [slot, { row, heading, cells }] of limiterTableRows.entries()) {
+    row.hidden = slot >= limiterRows.length;
+    if (row.hidden) continue;
     const index = slot + limiterFirstOutput;
     const record = limiterRows[slot];
     row.dataset.state = !record ? "unavailable" : limiterWritable(record) ? "writable" : "read-only";
@@ -164,7 +169,7 @@ function renderLimiterTable() {
 }
 
 function renderLimiterOptions() {
-  const labels = limiterTableRows.map((_, slot) => limiterChannelLabel(slot + limiterFirstOutput));
+  const labels = limiterRows.map((_, slot) => limiterChannelLabel(slot + limiterFirstOutput));
   if (labels.length === limiterOutput.options.length &&
       labels.every((label, slot) => label === limiterOutput.options[slot].text)) return;
   limiterOutput.replaceChildren(...labels.map((label, slot) => new Option(label, String(slot + limiterFirstOutput))));
@@ -301,7 +306,7 @@ limiterDialog.addEventListener("close", () => {
 limiterOutput.addEventListener("change", () => {
   const index = Number(limiterOutput.value);
   if (!supportsLimiters() || limiterOutput.disabled || !limiterRows ||
-      !Number.isInteger(index) || index < limiterFirstOutput || index >= limiterFirstOutput + limiterOutputCount) {
+      !Number.isInteger(index) || index < limiterFirstOutput || index >= limiterFirstOutput + limiterRows.length) {
     limiterOutput.value = String(limiterSelectedOutput);
     return;
   }
