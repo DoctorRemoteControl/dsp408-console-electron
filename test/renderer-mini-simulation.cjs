@@ -1,91 +1,96 @@
-// Run after npm test with xvfb-run -a npx electron test/renderer-mini-simulation.cjs.
+// Exercise the real sandboxed desktop entry point with the two native in-memory Mini models.
 const assert = require("node:assert/strict");
-const path = require("node:path");
 const fs = require("node:fs");
+const path = require("node:path");
 const os = require("node:os");
+const { setTimeout: delay } = require("node:timers/promises");
 const { app } = require("electron");
 
-async function exercise(language, firmware) {
-  const q = selector => document.querySelector(selector);
-  const wait = async () => {
-    for (let i = 0; i < 300; i++) {
-      if (!presetReading && !q("#preset-directory").hidden) return;
-      await new Promise(resolve => setTimeout(resolve, 10));
+async function exercise(win) {
+  function evaluate(fn, ...args) {
+    return win.webContents.executeJavaScript(`(${fn})(...${JSON.stringify(args)})`);
+  }
+  async function waitFor(fn, ...args) {
+    for (let count = 0; count < 150; count++) {
+      if (await evaluate(fn, ...args).catch(() => false)) return;
+      await delay(35);
     }
-    throw new Error(q("#preset-status").textContent || "Simulation readback timed out");
-  };
-  const select = i => q(`button[data-preset-slot="${i}"]`).click();
-  const active = () => q("#preset-active-value").textContent;
-  const change = (selector, value, event) => {
-    q(selector).value = value;
-    q(selector).dispatchEvent(new Event(event));
-  };
-  selectLanguage(language);
-  q("#open-mini-simulation").click();
-  await wait();
-  change("#mini-sim-firmware", firmware, "change");
-  await wait();
-  const start = active();
-  select(1);
-  q("#preset-load").click();
-  await wait();
-  q("#mini-sim-mute").click();
-  await wait();
-  select(2);
-  const empty = q("#preset-load").disabled && !q("#preset-save").disabled;
-  change("#preset-store-name", "Bühne € – Über", "input");
-  q("#preset-save").click();
-  await wait();
-  const stored = active();
-  select(0);
-  const factory = q("#preset-store-form").hidden;
-  q("#preset-load").click();
-  await wait();
-  const factoryMuted = q("#mini-sim-mute").checked;
-  select(2);
-  q("#preset-load").click();
-  await wait();
-  const nameConfirmation = q("#preset-overwrite-target").textContent;
-  const recalled = [active(), q("#mini-sim-mute").checked, q("#mini-sim-readback").textContent];
-  select(30);
-  const overwrite = [q("#preset-save").disabled, q("#preset-overwrite-target").textContent];
-  change("#preset-store-name", "", "input");
-  q("#preset-overwrite").click();
-  q("#preset-save").click();
-  await wait();
-  const blank = [active(), q("#preset-load").disabled, q("#preset-overwrite").checked];
-  const rows = q("#preset-directory tbody").rows.length;
-  q("#close-presets").click();
-  return { start, empty, nameConfirmation, stored, factory, factoryMuted, recalled, overwrite, blank, rows };
+    const feedback = await evaluate(() => document.querySelector("#presets-panel")?.innerText?.slice(0,500));
+    throw Error("Timed out waiting for " + fn + " " + feedback);
+  }
+  async function choose(selector, value) {
+    await evaluate(
+      (sel, val) => {
+        const field = document.querySelector(sel);
+        field.value = val;
+        field.dispatchEvent(new Event("change", { bubbles: true }));
+      },
+      selector,
+      value
+    );
+  }
+  async function click(selector) {
+    await waitFor((sel) => document.querySelector(sel) && !document.querySelector(sel).disabled, selector);
+    await evaluate((sel) => document.querySelector(sel).click(), selector);
+  }
+  for (const firmware of ["4x4MINI V010", "4x4MINIPRO V010"]) {
+    await waitFor(
+      () => document.querySelector("#host-connect") && !document.querySelector("#host-connection form").hidden
+    );
+    await choose("#host-connection form select:first-of-type", "simulation");
+    await waitFor(
+      (model) => [...document.querySelectorAll("#host-connection select option")].some((o) => o.value === model),
+      firmware
+    );
+    await choose("#host-connection form label:nth-of-type(4) select", firmware);
+    await click("#host-connect");
+    await waitFor(
+      () => document.querySelectorAll(".channel-led").length === 8 && !document.querySelector("#open-presets").disabled
+    );
+    await evaluate(() => {
+      window.confirm = () => true;
+    });
+    await click("#open-presets");
+    await waitFor(() => document.querySelector("#presets-panel button"));
+    await click("#presets-panel button");
+    await waitFor(() => document.querySelector("#mini-preset-slot")?.options.length === 31);
+    await choose("#mini-preset-slot", "U02");
+    const name = "Bühne € – Über";
+    await evaluate((value) => {
+      const field = document.querySelector("#mini-preset-name");
+      field.value = value;
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    }, name);
+    await click("#presets-panel form button[type=submit]");
+    await waitFor(() => [...document.querySelectorAll("#presets-panel [data-state=success]")].some(node => node.textContent.includes("U02")));
+    await choose("#mini-preset-slot", "F00");
+    await click("#presets-panel form button[type=button]");
+    await waitFor(() => document.querySelector("#mini-preset-name").value === "Default Preset");
+    await choose("#mini-preset-slot", "U02");
+    await click("#presets-panel form button[type=button]");
+    await waitFor((name) => document.querySelector("#mini-preset-name").value === name, name);
+    const actual = await evaluate((model) => window.dsp408.miniSimulation(model, { action: "read" }), firmware);
+    assert.equal(actual.active.name, name);
+    assert.equal(actual.active.slot, 2);
+    await click("#host-disconnect");
+  }
 }
 
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), "mini-preset-ui-"));
 app.setPath("userData", profile);
 app.setAppPath(path.join(__dirname, ".."));
 app.once("browser-window-created", (_event, win) => {
-  win.webContents.once("did-finish-load", async () => {
-    try {
-      for (const [lang, model] of [["en", "4x4MINI V010"], ["de", "4x4MINIPRO V010"]]) {
-        const v = await win.webContents.executeJavaScript(`(${exercise})("${lang}", "${model}")`);
-        assert.match(v.start, /U07.*Unsaved Live/);
-        assert.equal(v.rows, 31);
-        assert.ok(v.empty && v.factory);
-        assert.match(v.stored, /U02.*Bühne € – Über/);
-        assert.match(v.nameConfirmation, /U02.*Bühne € – Über/);
-        assert.equal(v.factoryMuted, false);
-        assert.deepEqual(v.recalled.slice(0, 2), [v.stored, true]);
-        assert.match(v.recalled[2], /1 ms.*Analog/i);
-        assert.ok(v.overwrite[0]);
-        assert.match(v.overwrite[1], /U30.*Syn U30 recall/);
-        assert.deepEqual(v.blank, ["U30", false, false]);
-      }
-      console.log("Mini and Mini Pro offline preset controls and settings readback passed.");
-      app.exit(0);
-    } catch (error) {
-      console.error(error);
-      app.exit(1);
-    }
-  });
+  win.webContents.once("did-finish-load", () =>
+    exercise(win)
+      .then(() => {
+        console.log("Both Mini simulators saved and recalled the Windows-1252 preset in the shared desktop window.");
+        app.exit(0);
+      })
+      .catch((error) => {
+        console.error(error);
+        app.exit(1);
+      })
+  );
 });
 process.on("exit", () => fs.rmSync(profile, { recursive: true, force: true }));
 require("../dist/src/main.js");

@@ -26,7 +26,7 @@ async function stageApplication(stage, work) {
   await mkdir(join(stage, 'dist'), { recursive: true });
   await Promise.all([
     cp(join(project, 'dist', 'src'), join(stage, 'dist', 'src'), { recursive: true }),
-    cp(join(project, 'ui'), join(stage, 'ui'), { recursive: true }),
+    cp(join(project, 'console'), join(stage, 'console'), { recursive: true }),
     cp(join(project, 'package.json'), join(stage, 'package.json')),
     cp(join(project, 'LICENSE'), join(stage, 'LICENSE')),
     cp(join(project, 'package-lock.json'), join(stage, 'package-lock.json')),

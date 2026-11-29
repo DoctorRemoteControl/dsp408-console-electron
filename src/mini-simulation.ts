@@ -1,12 +1,13 @@
 import images from './mini-preset-images.json';
+import { BLOCK_SIZE, readChannelLinkGroups } from './protocol.js';
 import { decodeMiniSettings } from './mini-settings.js';
 import type { MiniFirmware, PresetSlot } from './types.js';
 
-export type MiniSimulationAction =
+export type MiniSimulationAction = (
   | { action: 'read' }
   | { action: 'mute'; muted: boolean }
   | { action: 'recall'; slot: number }
-  | { action: 'store'; slot: number; name: string; overwriteRevision: string | null };
+  | { action: 'store'; slot: number; name: string; overwriteRevision: string | null }) & { expectedRevision?: number };
 
 const bytes = (key: keyof typeof images) => Buffer.from(images[key].join(''), 'hex');
 // Both editors use CP_ACP. The simulation uses the Western Windows code page.
@@ -35,6 +36,7 @@ export class MiniPresetSimulation {
   private readonly live = bytes('working');
   private readonly records = new Map([[0, bytes('factory')], [1, bytes('first')], [30, bytes('last')]]);
   private active = 7;
+  private revision = 1;
 
   constructor(readonly firmware: MiniFirmware) {
     if (firmware !== '4x4MINI V010' && firmware !== '4x4MINIPRO V010') throw new Error('Unknown Mini identity');
@@ -47,7 +49,10 @@ export class MiniPresetSimulation {
   }
 
   read() {
-    return { firmware: this.firmware, nameCharacters, active: { slot: this.active, name: nameOf(this.live) },
+    const blocks = new Map(Array.from({ length: Math.ceil(this.live.length / BLOCK_SIZE) }, (_, index) =>
+      [index, this.live.subarray(index * BLOCK_SIZE, (index + 1) * BLOCK_SIZE)] as const));
+    return { firmware: this.firmware, nameCharacters, revision: this.revision,
+      linkGroups: readChannelLinkGroups(this.firmware, blocks), active: { slot: this.active, name: nameOf(this.live) },
       slots: Array.from({ length: 31 }, (_, slot) => this.row(slot)), ...decodeMiniSettings(this.live) };
   }
 
@@ -81,6 +86,9 @@ export class MiniPresetSimulation {
   }
 
   apply(request: MiniSimulationAction) {
+    if (request.expectedRevision !== undefined && request.expectedRevision !== this.revision) {
+      throw new Error('Preset settings changed. Read settings again.');
+    }
     switch (request.action) {
       case 'read': break;
       case 'mute': this.setMute(request.muted); break;
@@ -88,6 +96,7 @@ export class MiniPresetSimulation {
       case 'store': this.store(request.slot, request.name, request.overwriteRevision); break;
       default: throw new Error('Unknown simulation action');
     }
+    if (request.action !== 'read') this.revision++;
     return this.read();
   }
 }

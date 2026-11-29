@@ -1,6 +1,12 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { DesktopApi } from './types.js';
 
+// Carry the previous standalone renderer preference into the shared console.
+if (!localStorage.getItem('dsp408.ui.language')) {
+  const previous = localStorage.getItem('dsp408.language');
+  if (previous === 'de' || previous === 'en') localStorage.setItem('dsp408.ui.language', previous);
+}
+
 const dsp408: DesktopApi = {
   miniSimulation: (firmware, request) => ipcRenderer.invoke('dsp:mini-simulation', firmware, request),
   getSnapshot: () => ipcRenderer.invoke('dsp:snapshot'),
@@ -12,17 +18,17 @@ const dsp408: DesktopApi = {
   getFirGenerators: () => ipcRenderer.invoke('dsp:fir-generators'),
   setFirGenerator: (index, values, revision) => ipcRenderer.invoke('dsp:fir-generator', index, values, revision),
   exportFirCoefficients: (index, language) => ipcRenderer.invoke('dsp:fir-export', index, language),
-  setGain: (channel, value) => ipcRenderer.invoke('dsp:gain', channel, value),
-  setMute: (channel, value) => ipcRenderer.invoke('dsp:mute', channel, value),
-  setDelay: (channel, value) => ipcRenderer.invoke('dsp:delay', channel, value),
-  setPolarity: (channel, value) => ipcRenderer.invoke('dsp:polarity', channel, value),
+  setGain: (channel, value, baseline) => ipcRenderer.invoke('dsp:gain', channel, value, baseline),
+  setMute: (channel, value, baseline) => ipcRenderer.invoke('dsp:mute', channel, value, baseline),
+  setDelay: (channel, value, baseline) => ipcRenderer.invoke('dsp:delay', channel, value, baseline),
+  setPolarity: (channel, value, baseline) => ipcRenderer.invoke('dsp:polarity', channel, value, baseline),
   getPresets: () => ipcRenderer.invoke('dsp:presets'),
   recallPreset: (slot, revision) => ipcRenderer.invoke('dsp:preset-recall', slot, revision),
   storePreset: (slot, name, revision, overwrite) => ipcRenderer.invoke('dsp:preset-store', slot, name, revision, overwrite),
   getMiniSettings: () => ipcRenderer.invoke('dsp:mini-settings'),
   getTestTone: () => ipcRenderer.invoke('dsp:test-tone'),
-  setTestToneSource: source => ipcRenderer.invoke('dsp:test-tone-source', source),
-  setTestToneSine: selector => ipcRenderer.invoke('dsp:test-tone-sine', selector),
+  setTestToneSource: (source, baseline) => ipcRenderer.invoke('dsp:test-tone-source', source, baseline),
+  setTestToneSine: (selector, baseline) => ipcRenderer.invoke('dsp:test-tone-sine', selector, baseline),
   getLimiters: () => ipcRenderer.invoke('dsp:limiters'),
   setLimiter: (index, values, revision) => ipcRenderer.invoke('dsp:limiter-write', index, values, revision),
   getGates: () => ipcRenderer.invoke('dsp:gates'),

@@ -1,0 +1,4 @@
+# Preserve the exact bytes pinned by console-ui.json on every platform.
+console/** -text
+console/console-adapter.js text
+console/package.json text
