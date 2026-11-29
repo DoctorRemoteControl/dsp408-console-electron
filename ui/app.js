@@ -157,8 +157,12 @@ function miniMeter(source = snapshot) {
 
 const compactClassicFirmwares = new Set(["DSP204 V0104", "DSP204 V0104P", "DSP206 V0104", "DSP206 V0104P"]);
 
+function classicSettingsReadOnly(source = snapshot) {
+  return source.firmware === "DSP408 V0104P";
+}
+
 function meterOnly(source = snapshot) {
-  return source.firmware === "DSP408 V0104P" || compactClassicFirmwares.has(source.firmware) || miniMeter(source);
+  return classicSettingsReadOnly(source) || compactClassicFirmwares.has(source.firmware) || miniMeter(source);
 }
 
 function settingsAvailable(source = snapshot) {
@@ -183,11 +187,15 @@ function compactDynamicsControls() {
 }
 
 function dynamicsControls() {
-  return settingsAvailable() || compactDynamicsControls();
+  return settingsAvailable() || compactDynamicsControls() || (snapshot.phase === "connected" && classicSettingsReadOnly());
+}
+
+function dynamicsReadOnly() {
+  return snapshot.transport === "usb" || classicSettingsReadOnly();
 }
 
 function canWriteDynamics() {
-  return Boolean(api && !activeCommand && !readError && !snapshot.awaitingFreshMeters && dynamicsControls());
+  return Boolean(api && !activeCommand && !readError && !snapshot.awaitingFreshMeters && dynamicsControls() && !dynamicsReadOnly());
 }
 
 function canSelectConnection() {
@@ -364,8 +372,8 @@ function render() {
   if (!usbCapability.hidden) {
     const compactLan = snapshot.transport === "tcp" && compactClassicFirmwares.has(snapshot.firmware)
       && snapshot.channels.some(channel => channel.crossover);
-    const key = compactScalarControls() ? "meterCompactControls" : compactLan ? "meterCrossover" : meterOnly() ? "meterOnly"
-      : snapshotChannel(11)?.gainWritable ? "usbFirGainOnly" : "usbReadOnly";
+    const key = classicSettingsReadOnly() ? "meterReadOnlySettings" : compactScalarControls() ? "meterCompactControls"
+      : compactLan ? "meterCrossover" : meterOnly() ? "meterOnly" : snapshotChannel(11)?.gainWritable ? "usbFirGainOnly" : "usbReadOnly";
     setText(usbCapability, translate(key));
   }
   const writeReady = canWrite();

@@ -141,7 +141,7 @@ function renderGateTable() {
 function gateEditorNote(record) {
   if (!gateRows || readError) return null;
   if (!record) return "gateNoRecord";
-  if (snapshot.transport !== "tcp") return null;
+  if (dynamicsReadOnly()) return null;
   if (!gateWritable(record)) return "gateRecordReadOnly";
   return record.releaseMs < gateFields.releaseMs.min || record.holdMs < gateFields.holdMs.min ? "gateLegacyTiming" : null;
 }
@@ -182,7 +182,8 @@ function renderGates(status) {
   if (!gateDialog.open) return;
 
   gateRefresh.disabled = Boolean(activeCommand || readError || gateReading);
-  gateReadOnly.hidden = snapshot.transport !== "usb";
+  gateReadOnly.hidden = !dynamicsReadOnly();
+  setText(gateReadOnly, translate(classicSettingsReadOnly() ? "dspSettingsReadOnly" : "gateReadOnly"));
   gateTable.hidden = gatePicker.hidden = !gateRows || Boolean(readError);
   gateInput.disabled = gatePicker.hidden || Boolean(activeCommand);
   if (!gateTable.hidden) renderGateTable();

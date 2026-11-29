@@ -344,7 +344,7 @@ test('USB blocks unverified writes before sending and clears the gain gate on a 
 });
 
 test('other or nonexact firmware identities do not enable USB gain writes', async () => {
-  for (const identity of ['DSP408 V0104', firIdentity + ' ']) {
+  for (const identity of ['DSP408 V0104', 'DSP408 V0104P', firIdentity + ' ']) {
     const handle = new TestHandle();
     const transport = new UsbTransport(handle);
     handle.inputs.push(reply(0x13, Buffer.from(identity)));

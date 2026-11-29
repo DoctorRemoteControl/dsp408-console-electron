@@ -5,6 +5,7 @@ import { DesktopController } from '../src/controller.js';
 import { decodeMeters, encodeFrame } from '../src/protocol.js';
 import type { Firmware } from '../src/types.js';
 import { simulatedDsp } from './simulated-dsp.js';
+import { assertV0104pReadback, v0104pConfiguration } from './v0104p-readback-fixture.js';
 
 async function waitFor(condition: () => boolean, description: string): Promise<void> {
   const deadline = performance.now() + 5_000;
@@ -180,11 +181,9 @@ test('an identified Mini cannot open a LAN settings or meter session', async t =
   await assert.rejects(controller.connect(peer.target), /USB/i);
   assert.deepEqual(peer.requests.map(request => request[3]), [0x10, 0x13]);
 });
-test('DSP408 V0104P uses a meter-only LAN session and emits no settings commands', async t => {
-  const peer = await simulatedDsp('DSP408 V0104', 'normal', (request, response) => {
-    if (request[3] === 0x13) return encodeFrame(Buffer.concat([
-      Buffer.from([1, 0, 14, 0x13]), Buffer.from('DSP408 V0104P'),
-    ]));
+test('DSP408 V0104P reads LAN crossover and dynamics and emits only read commands', async t => {
+  const config = v0104pConfiguration();
+  const peer = await simulatedDsp('DSP408 V0104P', 'normal', (request, response) => {
     if (request[3] === 0x40) {
       const payload = Buffer.alloc(42);
       Buffer.from('01002740353f3a353f3b353f3c', 'hex').copy(payload);
@@ -192,10 +191,10 @@ test('DSP408 V0104P uses a meter-only LAN session and emits no settings commands
       payload[41] = 0x80;
       return encodeFrame(payload);
     }
-    if (request[3] === 0x27 && response && (request[4] === 13 || request[4] === 27)) {
-      const payload = response.subarray(2, -3);
-      payload.writeUInt16LE(request[4] === 13 ? 0x0100 : 220, 5 + (request[4] === 13 ? 4 : 48));
-      return encodeFrame(payload);
+    if (request[3] === 0x27) {
+      const start = 50 * request[4];
+      const data = config.subarray(start, start + 50);
+      return encodeFrame(Buffer.concat([Buffer.from([1, 0, data.length + 2, 0x24, request[4]]), data]));
     }
     return response;
   });
@@ -206,7 +205,7 @@ test('DSP408 V0104P uses a meter-only LAN session and emits no settings commands
   assert.deepEqual(snapshot.channels.slice(0, 3).map(channel => channel.clip), [false, null, true]);
   assert.equal(snapshot.channels[4].panelLimit, true);
   assert.equal(snapshot.channels[11].limiter, true);
-  assert.equal(snapshot.channels[11].panelLimit, false);
+  assert.equal(snapshot.channels[11].panelLimit, true);
   assert.equal(snapshot.activePreset, null);
   assert.ok(snapshot.channels.every(channel => channel.gainDb === null && channel.muted === null &&
     !channel.gainWritable && !channel.muteWritable && !channel.delayWritable && !channel.polarityWritable));
@@ -217,11 +216,14 @@ test('DSP408 V0104P uses a meter-only LAN session and emits no settings commands
   await assert.rejects(controller.setChannelName(0, 'Test', ''), /read-only/i);
   await assert.rejects(controller.getPresets(), /read-only/i);
   await assert.rejects(controller.recallPreset(1, ''), /read-only/i);
-  await assert.rejects(controller.getGates(), /read-only/i);
-  await assert.rejects(controller.getLimiters(), /read-only/i);
+  await assert.rejects(controller.getMatrix(), /read-only/i);
+  await assert.rejects(controller.getPeq(11), /read-only/i);
+  await assert.rejects(controller.getTestTone(), /read-only/i);
+  await assertV0104pReadback(controller);
   await waitFor(() => peer.requests.filter(request => request[3] === 0x40).length >= 2, 'second meter poll');
   assert.deepEqual(peer.requests.filter(request => request[3] !== 0x40).map(request => [...request.subarray(3)]),
-    [[0x10], [0x13], ...[13, 15, 17, 19, 21, 23, 25, 27].map(block => [0x27, block])]);
+    [[0x10], [0x13], ...[13, 15, 17, 19, 21, 23, 25, 27, 2, 5, 8, 11, 14, 16, 18, 20, 22, 24, 26,
+      0, 3, 6, 8, 9, 13, 15, 17, 19, 21, 23, 25, 27, 13, 15, 17, 19, 21, 23, 25, 27].map(block => [0x27, block])]);
 });
 
 for (const missing of ['original', 'fresh'] as const) {

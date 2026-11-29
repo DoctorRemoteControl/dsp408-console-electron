@@ -12,7 +12,7 @@ it reads the stored parameter back from the DSP and shows the actual value.
 | DSP408 V0104 | Live meters, settings reads and supported edits | Live meters and settings reads |
 | FIR408 V0113P | Live meters, settings reads and supported edits | Live meters and settings reads |
 | DSP204 and DSP206 V0104 / V0104P | Live meters and checked gain, mute, delay, crossover, PEQ, routing matrix, input gate, output compressor, limiter and test tone edits | Live meters and crossover reads |
-| DSP408 V0104P | Live meters | Live meters |
+| DSP408 V0104P | Live meters and read-only crossover, gate, compressor and limiter settings | Live meters and read-only crossover, gate, compressor and limiter settings |
 | `4x4MINI V010` and `4x4MINIPRO V010` | — | Live meters |
 
 The Linux USB write exception is FIR408 V0113P Out8 gain.
@@ -51,6 +51,11 @@ the input path and resets an invalid selector to 20 Hz. Choosing a sine
 frequency explicitly sets both source and selector. The app verifies both
 stored values after the DSP acknowledgment and closes the connection if
 it cannot confirm them. Test tone control requires Ethernet.
+
+DSP408 V0104P shows high-pass and low-pass settings for InA–InD and
+Out1–Out8 in **Channel settings**. **Input gates**, **Output compressors** and
+**Limiters** read the stored dynamics settings on demand. On both Ethernet and
+USB HID, all DSP408 V0104P settings are read-only.
 
 The Mini and Mini Pro firmware IDs `4x4MINI V010` and `4x4MINIPRO V010`
 open a USB meter-only view with four inputs and four outputs. The view shows
@@ -231,9 +236,8 @@ Refresh the list after changing permissions. Use one active application
 session per DSP.
 
 The **Channel settings** dialog shows delay and polarity on DSP408 V0104 and
-FIR408 V0113P. USB crossover reads cover every physical DSP204 and DSP206
-V0104 or V0104P channel, every DSP408 V0104 channel, and FIR408 V0113P
-outputs.
+FIR408 V0113P. USB crossover reads cover every physical channel on the DSP204,
+DSP206 and DSP408 with V0104 or V0104P firmware, and the outputs on FIR408 V0113P.
 
 ## Build and run the Linux application
 

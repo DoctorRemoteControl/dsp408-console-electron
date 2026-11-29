@@ -15,7 +15,7 @@ export const CHANNEL_LABEL_SIZE = 8;
 const ACTIVE_PRESET_NAME_OFFSET = 2;
 const PRESET_NAME_SIZE = 14;
 const FIRST_OUTPUT = 4;
-export const CLASSIC_METER_ONLY_FIRMWARE = 'DSP408 V0104P';
+export const DSP408_V0104P = 'DSP408 V0104P';
 const MINI_CHANNEL_COUNT = 8;
 const METER_CHANNELS = Array.from({ length: CHANNEL_COUNT }, (_, index) => index);
 const MINI_METER_CHANNELS = METER_CHANNELS.slice(0, MINI_CHANNEL_COUNT);
@@ -123,7 +123,7 @@ const TEST_TONE_SINE_FREQUENCIES_HZ: readonly number[] = Object.freeze([
   800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000,
 ]);
 
-type MeterOnlyFirmware = typeof CLASSIC_METER_ONLY_FIRMWARE | CompactClassicFirmware | MiniFirmware;
+type MeterOnlyFirmware = typeof DSP408_V0104P | CompactClassicFirmware | MiniFirmware;
 type CompactMeterProfile = Pick<Profile, 'blockCount' | 'lastBlockSize'> & { channels: readonly number[] };
 
 const DSP204_METERS: CompactMeterProfile = { blockCount: 15, lastBlockSize: 24, channels: [0, 1, 4, 5, 6, 7] };
@@ -159,7 +159,7 @@ export function isCompactClassicFirmware(firmware: string | null): firmware is C
 }
 
 export function isMeterOnlyFirmware(firmware: string | null): firmware is MeterOnlyFirmware {
-  return firmware === CLASSIC_METER_ONLY_FIRMWARE || isCompactClassicFirmware(firmware) || isMiniFirmware(firmware);
+  return firmware === DSP408_V0104P || isCompactClassicFirmware(firmware) || isMiniFirmware(firmware);
 }
 
 export function meterChannelIndexes(firmware: Firmware): readonly number[] {
@@ -650,7 +650,7 @@ function crossoverAddress(firmware: Firmware, channel: number): number {
     if (!meterChannelIndexes(firmware).includes(channel)) throw new RangeError('Invalid crossover channel.');
     return channel < FIRST_OUTPUT ? 142 + 140 * channel : 310 + 100 * (channel - FIRST_OUTPUT);
   }
-  if (firmware === 'DSP408 V0104') {
+  if (firmware === 'DSP408 V0104' || firmware === DSP408_V0104P) {
     return channel < FIRST_OUTPUT ? 142 + 140 * channel : 594 + 104 * (channel - FIRST_OUTPUT);
   }
   if (channel < FIRST_OUTPUT) throw new RangeError('Crossover editing requires an output channel.');
@@ -688,7 +688,7 @@ export function crossoverBlocks(firmware: Firmware, channel: number): readonly n
 export function readCrossoverRecord(
   firmware: Firmware, channel: number, blocks: ReadonlyMap<number, Uint8Array>,
 ): Buffer | null {
-  if ((isMeterOnlyFirmware(firmware) && !supportsCompactCrossover(firmware)) ||
+  if (isMiniFirmware(firmware) ||
       (firmware === 'FIR408 V0113P' && channel < FIRST_OUTPUT)) return null;
   return readConfigurationField(blocks, crossoverAddress(firmware, channel), crossoverRecordSize(firmware));
 }
@@ -1007,7 +1007,8 @@ export function encodeLimiterRecord(firmware: Firmware, values: LimiterValues): 
 
 function gateAddress(firmware: Firmware, index: number): number {
   checkInteger(index, gateChannels(firmware).length - 1, 'Gate input');
-  return GATE_OFFSET + (isCompactClassicFirmware(firmware) ? 140 : profileFor(firmware).inputRecordStride) * index;
+  const profile = isCompactClassicFirmware(firmware) || firmware === DSP408_V0104P ? CLASSIC_PROFILE : profileFor(firmware);
+  return GATE_OFFSET + profile.inputRecordStride * index;
 }
 
 export function gateChannels(firmware: Firmware): readonly number[] {
@@ -1083,7 +1084,7 @@ export function readCompactOutputDynamicsRecord(
 
 function compressorAddress(firmware: Firmware, index: number): number {
   if (isCompactClassicFirmware(firmware)) return compactOutputDynamicsAddress(firmware, index);
-  const profile = profileFor(firmware);
+  const profile = firmware === DSP408_V0104P ? CLASSIC_PROFILE : profileFor(firmware);
   if (firmware === 'FIR408 V0113P') {
     checkInteger(index, FIRST_OUTPUT - 1, 'Compressor input channel');
     return INPUT_COMPRESSOR_OFFSET + profile.inputRecordStride * index;
@@ -1440,7 +1441,7 @@ export function decodeMeters(
   payload: Uint8Array,
   blocks: ReadonlyMap<number, Uint8Array> = new Map(),
 ): readonly Pick<ChannelState, 'levelDb' | 'clip' | 'limiter' | 'compressor' | 'panelLimit' | 'outputDynamicsRaw'>[] {
-  const classicMeterOnly = firmware === CLASSIC_METER_ONLY_FIRMWARE || isCompactClassicFirmware(firmware);
+  const classicMeterOnly = firmware === DSP408_V0104P || isCompactClassicFirmware(firmware);
   const profile = classicMeterOnly ? CLASSIC_PROFILE : profileFor(firmware);
   if (!isReply(payload, 0x40) || payload.length !== profile.meterSize) {
     throw new Error('Invalid DSP meter reply');

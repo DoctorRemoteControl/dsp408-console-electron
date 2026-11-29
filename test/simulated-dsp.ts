@@ -12,6 +12,7 @@ function reply(command: number, data: Uint8Array = Buffer.alloc(0)): Buffer {
 
 export function simulatedResponses(firmware: Firmware, behavior: Behavior = 'normal') {
   const fir = firmware === 'FIR408 V0113P';
+  const exactIdentity = firmware === 'DSP408 V0104P' || (fir && behavior !== 'padded-identity');
   const compact = ['DSP204 V0104', 'DSP204 V0104P', 'DSP206 V0104', 'DSP206 V0104P'].includes(firmware);
   const out8 = Buffer.alloc(fir ? 50 : 48);
   const gainOffset = fir ? 24 : 0;
@@ -27,7 +28,7 @@ export function simulatedResponses(firmware: Firmware, behavior: Behavior = 'nor
     const arg = request[4];
     switch (command) {
       case 0x10: return reply(command, Buffer.from([fir ? 0x33 : 0x13]));
-      case 0x13: return reply(command, Buffer.from(fir && behavior !== 'padded-identity' ? firmware : firmware + ' '));
+      case 0x13: return reply(command, Buffer.from(exactIdentity ? firmware : firmware + ' '));
       case 0x2c: return reply(command, Buffer.alloc(fir ? 7 : 6));
       case 0x22: return reply(command, Buffer.alloc(fir ? 19 : 20));
       case 0x14: return reply(command, Buffer.from([0]));

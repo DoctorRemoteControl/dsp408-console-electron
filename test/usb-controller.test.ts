@@ -6,6 +6,7 @@ import { encodeFrame } from '../src/protocol.js';
 import type { Firmware } from '../src/types.js';
 import { UsbTransport, type UsbHidHandle } from '../src/usb-transport.js';
 import { simulatedResponses } from './simulated-dsp.js';
+import { assertV0104pReadback, v0104pConfiguration } from './v0104p-readback-fixture.js';
 
 function simulatedUsb(
   firmware: Firmware,
@@ -220,8 +221,9 @@ for (const firmware of ['DSP204 V0104', 'DSP204 V0104P', 'DSP206 V0104', 'DSP206
   });
 }
 
-test('DSP408 V0104P USB reads meter configuration and cannot authorize gain writes', async t => {
-  const { controller, requests } = simulatedUsb('DSP408 V0104P');
+test('DSP408 V0104P reads USB crossover and dynamics and emits only read commands', async t => {
+  const configuration = new Map(v0104pConfiguration().entries());
+  const { controller, requests } = simulatedUsb('DSP408 V0104P', 'normal', '/dev/hidraw9', true, configuration);
   t.after(() => controller.disconnect());
   const snapshot = await controller.connect({ transport: 'usb', devicePath: '/dev/hidraw9' });
   assert.equal(snapshot.firmware, 'DSP408 V0104P');
@@ -229,8 +231,8 @@ test('DSP408 V0104P USB reads meter configuration and cannot authorize gain writ
   assert.equal(snapshot.channels[11].panelLimit, false);
   await assert.rejects(controller.setGain(11, -6), /read-only/i);
   await assert.rejects(controller.getPeq(11), /read-only/i);
-  assert.deepEqual(requests.map(request => [...request.subarray(3)]),
-    [[0x10], [0x13], ...[13, 15, 17, 19, 21, 23, 25, 27].map(block => [0x27, block]), [0x40]]);
+  await assertV0104pReadback(controller);
+  assert.ok(requests.every(request => [0x10, 0x13, 0x27, 0x40].includes(request[3])));
 });
 
 test('an ACK with a mismatched USB readback does not verify Out8 gain', async t => {

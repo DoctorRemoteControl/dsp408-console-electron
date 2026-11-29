@@ -195,7 +195,7 @@ function renderLimiterEditor() {
   }
 
   const note = !limiterRows || readError ? null : !record ? "limiterNoRecord"
-    : snapshot.transport === "tcp" && !limiterWritable(record) ? "limiterOutsideRange" : null;
+    : !dynamicsReadOnly() && !limiterWritable(record) ? "limiterOutsideRange" : null;
   limiterNote.hidden = !note;
   if (note) setText(limiterNote, translate(note));
 }
@@ -218,7 +218,8 @@ function renderLimiters(status) {
 
   if (limiterLanguage !== language) localizeLimiterNumbers();
   limiterRefresh.disabled = Boolean(activeCommand || readError || limiterReading);
-  limiterReadOnly.hidden = snapshot.transport !== "usb";
+  limiterReadOnly.hidden = !dynamicsReadOnly();
+  setText(limiterReadOnly, translate(classicSettingsReadOnly() ? "dspSettingsReadOnly" : "limiterReadOnly"));
   limiterTable.hidden = limiterPicker.hidden = !limiterRows || Boolean(readError);
   limiterOutput.disabled = limiterPicker.hidden || Boolean(activeCommand);
   if (!limiterTable.hidden) {

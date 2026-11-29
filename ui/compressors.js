@@ -226,7 +226,7 @@ function renderCompressorEditor() {
   if (showEditor) setText(compressorEditorTitle, translate("compressorEditor", { channel: channelCompressorName(selectedCompressorChannel) }));
 
   const note = !compressorRows || readError ? null : !record ? "compressorNoRecord"
-    : snapshot.transport === "tcp" && !writable ? "compressorRecordReadOnly" : null;
+    : !dynamicsReadOnly() && !writable ? "compressorRecordReadOnly" : null;
   compressorNote.hidden = !note;
   if (note) setText(compressorNote, translate(note));
 }
@@ -259,7 +259,8 @@ function renderCompressors(status) {
   setText(compressorChannelLabel, channelLabel);
   for (const element of compressorFirElements) element.hidden = !fir;
   compressorRefresh.disabled = Boolean(activeCommand || readError || compressorReading);
-  compressorReadOnly.hidden = snapshot.transport !== "usb";
+  compressorReadOnly.hidden = !dynamicsReadOnly();
+  setText(compressorReadOnly, translate(classicSettingsReadOnly() ? "dspSettingsReadOnly" : "compressorReadOnly"));
   compressorTable.hidden = compressorPicker.hidden = !compressorRows || Boolean(readError);
   compressorChannel.disabled = compressorPicker.hidden || Boolean(activeCommand);
   if (!compressorTable.hidden) renderCompressorTable();

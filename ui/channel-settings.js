@@ -77,6 +77,9 @@ function makePassEditor(pass) {
 const passEditors = { hp: makePassEditor("hp"), lp: makePassEditor("lp") };
 
 function supportsChannelSettings(source) {
+  if (source.phase === "connected" && classicSettingsReadOnly(source)) {
+    return source.channels.some(channel => channel.crossover != null);
+  }
   if (source.phase === "connected" && compactClassicFirmwares.has(source.firmware)) {
     return compactScalarControls(source) || source.channels.some(channel => channel.crossover != null);
   }
@@ -265,11 +268,12 @@ function renderChannelSettings(status, writeReady) {
   renderSettingsChannels();
 
   const compact = compactClassicFirmwares.has(snapshot.firmware);
-  const readOnly = snapshot.transport === "usb";
+  const classicReadOnly = classicSettingsReadOnly();
+  const readOnly = snapshot.transport === "usb" || classicReadOnly;
   const editReady = writeReady && !readOnly;
-  settingsTiming.hidden = compact && !compactScalarControls();
+  settingsTiming.hidden = classicReadOnly || (compact && !compactScalarControls());
   settingsPolarity.form.hidden = compact;
-  setText(settingsReadOnly, translate(compact ? "crossoverReadOnly" : "usbChannelSettingsReadOnly"));
+  setText(settingsReadOnly, translate(compact || classicReadOnly ? "crossoverReadOnly" : "usbChannelSettingsReadOnly"));
   settingsDialog.dataset.readOnly = String(readOnly);
   settingsReadOnly.hidden = !readOnly;
   const channel = readError ? undefined : snapshotChannel(settingsIndex);

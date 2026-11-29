@@ -7,7 +7,7 @@ import {
   compactCrossoverBlocks, compactCrossoverLinkAddresses, compactCrossoverUnlinked, compactScalarBlocks,
   compactScalarOperation, compactTestToneBlock, COMPACT_OUTPUT_DYNAMICS_SIZE, decodeCompactScalars, decodeCompactTestTone,
   type CompactScalar, decodeChannelSettings, decodeChannelTiming, decodeCompressorRecord, decodeCrossoverPair, decodeFirGeneratorRecord,
-  decodeFirMode, decodeFirWindow, decodeGateRecord,
+  decodeFirMode, decodeFirWindow, decodeGateRecord, DSP408_V0104P,
   decodeLimiterRecord, decodeMatrixRow, decodeMeters, decodeName, decodePeqRecord, delayWrite, encodeCompressorRecord,
   encodeCrossoverTarget, encodeFirGeneratorTarget, expectedCompactPeqState, encodeFirMode, encodeGateRecord, encodeLimiterRecord, encodePeqTarget,
   encodePresetName, FIR_EXPORT_TAPS, FIR_GENERATOR_RECORD_SIZE, FIR_WINDOW_TAPS, firGeneratorBlocks, firGeneratorWrite,
@@ -120,6 +120,10 @@ function validateTarget(target: ConnectionTarget): ConnectionTarget {
 function permitsWrite(session: ReadySession, index: number, parameter: 'gain' | 'mute'): boolean {
   return session.kind === 'tcp' ||
     (session.transport.usbOut8GainAuthorized === true && index === 11 && parameter === 'gain');
+}
+
+function permitsDynamicsWrite(session: ReadySession): boolean {
+  return session.kind === 'tcp' && session.firmware !== DSP408_V0104P;
 }
 
 function message(error: unknown): string {
@@ -508,7 +512,7 @@ export class DesktopController {
         const record = readLimiterRecord(session.firmware, index, data);
         const revision = isCompactClassicFirmware(session.firmware)
           ? readCompactOutputDynamicsRecord(session.firmware, index, data) : record;
-        return decodeLimiterRecord(session.firmware, index, record, session.kind === 'tcp', revision);
+        return decodeLimiterRecord(session.firmware, index, record, permitsDynamicsWrite(session), revision);
       });
     });
   }
@@ -552,7 +556,7 @@ export class DesktopController {
     return this.enqueue(session, async () => {
       const data = await this.readStoredConfiguration(session, 'input gates', () => this.readConfigurationBlocks(session, blocks));
       return gateChannels(session.firmware).map(index =>
-        decodeGateRecord(index, readGateRecord(session.firmware, index, data), session.kind === 'tcp'));
+        decodeGateRecord(index, readGateRecord(session.firmware, index, data), permitsDynamicsWrite(session)));
     });
   }
 
@@ -597,7 +601,7 @@ export class DesktopController {
         const record = readCompressorRecord(session.firmware, index, data);
         const revision = isCompactClassicFirmware(session.firmware)
           ? readCompactOutputDynamicsRecord(session.firmware, index, data) : record;
-        return decodeCompressorRecord(session.firmware, index, record, session.kind === 'tcp', revision);
+        return decodeCompressorRecord(session.firmware, index, record, permitsDynamicsWrite(session), revision);
       });
     });
   }
@@ -835,18 +839,14 @@ export class DesktopController {
     }
     if (isMeterOnlyFirmware(firmware)) {
       const scalarBlocks = tcp && supportsCompactScalars(firmware) ? compactScalarBlocks(firmware) : [];
-      const blocks = new Set([...classicMeterBlocks(firmware), ...compactCrossoverBlocks(firmware), ...scalarBlocks]);
+      const crossoverReadBlocks = firmware === DSP408_V0104P
+        ? meterChannelIndexes(firmware).flatMap(index => crossoverBlocks(firmware, index))
+        : compactCrossoverBlocks(firmware);
+      const blocks = new Set([...classicMeterBlocks(firmware), ...crossoverReadBlocks, ...scalarBlocks]);
       for (const block of blocks) {
         session.blocks.set(block, await this.readBlock(transport, firmware, block, Boolean(tcp)));
       }
-      if (supportsCompactCrossover(firmware)) {
-        for (const index of meterChannelIndexes(firmware)) {
-          const pair = decodeCrossoverPair(readCrossoverRecord(firmware, index, session.blocks));
-          session.crossovers[index] = !pair || session.kind === 'tcp' ? pair : {
-            ...pair, hp: { ...pair.hp, writable: false }, lp: { ...pair.lp, writable: false },
-          };
-        }
-      }
+      this.loadCrossovers(session, firmware, session.blocks);
       return firmware;
     }
     if (!tcp) {
@@ -880,15 +880,21 @@ export class DesktopController {
 
   private loadChannelDetails(session: Session, firmware: Firmware, blocks: ReadonlyMap<number, Uint8Array>): void {
     session.timing = CHANNELS.map((_, index) => decodeChannelTiming(firmware, index, blocks));
-    session.crossovers = CHANNELS.map((_, index) => {
-      const pair = decodeCrossoverPair(readCrossoverRecord(firmware, index, blocks));
-      if (!pair || session.kind === 'tcp') return pair;
-      return { ...pair, hp: { ...pair.hp, writable: false }, lp: { ...pair.lp, writable: false } };
-    });
+    this.loadCrossovers(session, firmware, blocks);
     session.firModes = CHANNELS.map((_, index) => {
       const location = firModeLocation(firmware, index);
       return location ? decodeFirMode(blocks.get(location.block)?.[location.offset]) : undefined;
     });
+  }
+
+  private loadCrossovers(session: Session, firmware: Firmware, blocks: ReadonlyMap<number, Uint8Array>): void {
+    const writable = session.kind === 'tcp' && firmware !== DSP408_V0104P;
+    for (const index of meterChannelIndexes(firmware)) {
+      const pair = decodeCrossoverPair(readCrossoverRecord(firmware, index, blocks));
+      session.crossovers[index] = !pair || writable ? pair : {
+        ...pair, hp: { ...pair.hp, writable: false }, lp: { ...pair.lp, writable: false },
+      };
+    }
   }
 
   private async readLanMetadata(transport: TcpTransport, firmware: Firmware): Promise<number | null> {
@@ -1117,7 +1123,7 @@ export class DesktopController {
 
   private async readDynamicsBlocks(session: ReadySession, blocks: readonly number[]): Promise<Map<number, Uint8Array>> {
     const data = await this.readConfigurationBlocks(session, blocks);
-    if (session.firmware === 'DSP408 V0104' || isCompactClassicFirmware(session.firmware)) {
+    if (session.firmware === 'DSP408 V0104' || session.firmware === DSP408_V0104P || isCompactClassicFirmware(session.firmware)) {
       for (const [block, bytes] of data) session.blocks.set(block, bytes);
     }
     return data;
@@ -1357,7 +1363,8 @@ export class DesktopController {
       (compact === 'peq' && supportsCompactPeq(session.firmware)) ||
       (compact === 'matrix' && supportsCompactMatrix(session.firmware)) ||
       ((compact === 'dynamics' || compact === 'testTone') && isCompactClassicFirmware(session.firmware)));
-    if (isMeterOnlyFirmware(session.firmware) && !compactLan) {
+    const classicDynamicsRead = !forWrite && compact === 'dynamics' && session.firmware === DSP408_V0104P;
+    if (isMeterOnlyFirmware(session.firmware) && !compactLan && !classicDynamicsRead) {
       throw new Error(`${session.firmware} meters are read-only.`);
     }
     if (forWrite && session.presetChange) throw new Error(`Wait for the preset ${session.presetChange} before changing settings.`);
