@@ -3,6 +3,22 @@ import { test } from 'node:test';
 import { MiniPresetSimulation } from '../src/mini-simulation.js';
 
 for (const firmware of ['4x4MINI V010', '4x4MINIPRO V010'] as const) {
+  test(firmware + ' stores all 14 Windows-1252 bytes and recalls their displayed name', () => {
+    const sim = new MiniPresetSimulation(firmware);
+    const name = 'Bühne € – Über';
+    for (const invalid of [name + '!', '漢', 'A\u0080B', 'A\0B']) {
+      assert.throws(() => sim.store(2, invalid, null));
+      assert.equal(sim.read().slots[2].occupied, false);
+    }
+    sim.store(2, name, null);
+    const stored = sim.read().slots[2];
+    assert.equal(stored.name, name);
+    assert.equal(stored.revision.slice(4, 32), '42fc686e652080209620dc626572');
+    sim.recall(0);
+    sim.recall(2);
+    assert.equal(sim.read().active.name, name);
+  });
+
   test(firmware + ' local store, recall and independent readback', () => {
     const sim = new MiniPresetSimulation(firmware);
     const initial = sim.read();

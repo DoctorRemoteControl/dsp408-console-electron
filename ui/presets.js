@@ -142,7 +142,10 @@ function isPresetStoreTarget(slot) {
 }
 
 function validPresetStoreName(raw) {
-  if (simulatingMini) return raw.length <= 14 && !/[^\x20-\x7e]/.test(raw) ? raw.trimEnd() : null;
+  if (simulatingMini) {
+    const valid = raw.length <= 14 && [...raw].every(ch => simulationData?.nameCharacters.includes(ch));
+    return valid ? raw.replace(/ +$/, "") : null;
+  }
   if (raw.length < 1 || raw.length > 14 || /[^\x20-\x7e]/.test(raw) || !raw.trim()) return null;
   return raw.trimEnd();
 }

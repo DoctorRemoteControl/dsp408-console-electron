@@ -33,7 +33,7 @@ async function exercise(language, firmware) {
   await wait();
   select(2);
   const empty = q("#preset-load").disabled && !q("#preset-save").disabled;
-  change("#preset-store-name", "Desk mix", "input");
+  change("#preset-store-name", "Bühne € – Über", "input");
   q("#preset-save").click();
   await wait();
   const stored = active();
@@ -45,6 +45,7 @@ async function exercise(language, firmware) {
   select(2);
   q("#preset-load").click();
   await wait();
+  const nameConfirmation = q("#preset-overwrite-target").textContent;
   const recalled = [active(), q("#mini-sim-mute").checked, q("#mini-sim-readback").textContent];
   select(30);
   const overwrite = [q("#preset-save").disabled, q("#preset-overwrite-target").textContent];
@@ -55,7 +56,7 @@ async function exercise(language, firmware) {
   const blank = [active(), q("#preset-load").disabled, q("#preset-overwrite").checked];
   const rows = q("#preset-directory tbody").rows.length;
   q("#close-presets").click();
-  return { start, empty, stored, factory, factoryMuted, recalled, overwrite, blank, rows };
+  return { start, empty, nameConfirmation, stored, factory, factoryMuted, recalled, overwrite, blank, rows };
 }
 
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), "mini-preset-ui-"));
@@ -69,7 +70,8 @@ app.once("browser-window-created", (_event, win) => {
         assert.match(v.start, /U07.*Unsaved Live/);
         assert.equal(v.rows, 31);
         assert.ok(v.empty && v.factory);
-        assert.match(v.stored, /U02.*Desk mix/);
+        assert.match(v.stored, /U02.*Bühne € – Über/);
+        assert.match(v.nameConfirmation, /U02.*Bühne € – Über/);
         assert.equal(v.factoryMuted, false);
         assert.deepEqual(v.recalled.slice(0, 2), [v.stored, true]);
         assert.match(v.recalled[2], /1 ms.*Analog/i);

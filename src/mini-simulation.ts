@@ -1,5 +1,5 @@
 import images from './mini-preset-images.json';
-import { decodeMiniSettings, miniName } from './mini-settings.js';
+import { decodeMiniSettings } from './mini-settings.js';
 import type { MiniFirmware, PresetSlot } from './types.js';
 
 export type MiniSimulationAction =
@@ -9,7 +9,26 @@ export type MiniSimulationAction =
   | { action: 'store'; slot: number; name: string; overwriteRevision: string | null };
 
 const bytes = (key: keyof typeof images) => Buffer.from(images[key].join(''), 'hex');
-const nameOf = (record: Buffer) => miniName(record.subarray(2, 16), true).trimEnd();
+// Both editors use CP_ACP. The simulation uses the Western Windows code page.
+const nameDecoder = new TextDecoder('windows-1252');
+const nameBytes = new Map<string, number>();
+for (let byte = 0x20; byte <= 0xff; byte++) {
+  const character = nameDecoder.decode(Uint8Array.of(byte));
+  if (!/[\x7f-\x9f\ufffd]/.test(character)) nameBytes.set(character, byte);
+}
+const nameCharacters = [...nameBytes.keys()].join('');
+const nameOf = (record: Buffer) => nameDecoder.decode(record.subarray(2, 16)).replace(/ +$/, '');
+
+function encodeName(name: string) {
+  if (typeof name !== 'string' || name.length > 14) throw new Error('Invalid preset name');
+  const result = Buffer.alloc(14, 0x20);
+  for (let i = 0; i < name.length; i++) {
+    const byte = nameBytes.get(name[i]);
+    if (byte === undefined) throw new Error('Invalid preset name');
+    result[i] = byte;
+  }
+  return result;
+}
 
 // In-memory working configuration and EEPROM records from the two V010 firmware replays.
 export class MiniPresetSimulation {
@@ -28,7 +47,7 @@ export class MiniPresetSimulation {
   }
 
   read() {
-    return { firmware: this.firmware, active: { slot: this.active, name: nameOf(this.live) },
+    return { firmware: this.firmware, nameCharacters, active: { slot: this.active, name: nameOf(this.live) },
       slots: Array.from({ length: 31 }, (_, slot) => this.row(slot)), ...decodeMiniSettings(this.live) };
   }
 
@@ -48,10 +67,10 @@ export class MiniPresetSimulation {
 
   store(slot: number, name: string, overwriteRevision: string | null) {
     if (!Number.isInteger(slot) || slot < 1 || slot > 30) throw new Error('Select a user slot');
-    if (typeof name !== 'string' || name.length > 14 || /[^\x20-\x7e]/.test(name)) throw new Error('Invalid preset name');
+    const encodedName = encodeName(name);
     const target = this.row(slot);
     if ((target.occupied ? target.revision : null) !== overwriteRevision) throw new Error('Confirm the current preset');
-    this.live.write(name.padEnd(14, ' '), 2, 14, 'ascii');
+    encodedName.copy(this.live, 2);
     const previous = this.records.get(slot);
     const stored = Buffer.alloc(421);
     stored[0] = 0xff;
