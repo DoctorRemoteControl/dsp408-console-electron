@@ -68,6 +68,49 @@ button {
   cursor: pointer;
 }
 
+.icon-definitions {
+  position: absolute;
+}
+
+.icon {
+  width: 1.125rem;
+  height: 1.125rem;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
+button[data-i18n-action]:not([hidden]) {
+  display: inline-grid;
+  place-items: center;
+  width: 2.125rem;
+  height: 2.125rem;
+  padding: 0;
+  flex: none;
+}
+
+button[aria-haspopup="dialog"]:not([hidden]),
+#settings-crossover h3 {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+@media (pointer: coarse) {
+  button[data-i18n-action]:not([hidden]) {
+    width: 2.75rem;
+    height: 2.75rem;
+  }
+
+  button[aria-haspopup="dialog"] {
+    min-height: 2.75rem;
+  }
+}
+
 button:not(:disabled):hover {
   border-color: var(--accent, var(--green));
   background: #29372d;
@@ -625,6 +668,7 @@ meter[data-band="clip"]::-webkit-meter-optimum-value {
 
 .bank-heading {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.625rem;
   margin-bottom: 0.625rem;
@@ -633,18 +677,6 @@ meter[data-band="clip"]::-webkit-meter-optimum-value {
 .bank-heading h2 {
   flex: auto;
   margin-bottom: 0;
-}
-
-#open-channel-settings,
-#open-peq,
-#open-matrix,
-#open-limiters,
-#open-gates,
-#open-input-compressors,
-#open-output-compressors,
-#open-fir-generator,
-#open-fir-export {
-  min-height: 1.875rem;
 }
 
 #channel-settings,
@@ -914,10 +946,6 @@ meter[data-band="clip"]::-webkit-meter-optimum-value {
 }
 
 @media (max-width: 31rem) {
-  .bank-heading {
-    flex-wrap: wrap;
-  }
-
   .bank-heading h2 {
     flex-basis: 100%;
   }
@@ -1094,16 +1122,18 @@ meter[data-band="clip"]::-webkit-meter-optimum-value {
 .connection-footer {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
+  align-items: center;
+  justify-content: flex-end;
   column-gap: 0.75rem;
+}
+
+.connection-footer .status-message {
+  margin-inline-end: auto;
 }
 
 #open-presets,
 #open-test-tone {
-  min-height: 1.875rem;
   margin-top: 0.5rem;
-  margin-inline-start: auto;
 }
 
 #preset-dialog {
@@ -1380,10 +1410,6 @@ meter[data-band="clip"]::-webkit-meter-optimum-value {
 
 #compressor-dialog {
   width: min(49rem, calc(100% - 1.5rem));
-}
-
-.bank-heading:has(:is(#open-output-compressors, #open-fir-generator, #open-fir-export):not([hidden])) {
-  flex-wrap: wrap;
 }
 
 #compressor-dialog[data-mode="input"] .compressor-fields {

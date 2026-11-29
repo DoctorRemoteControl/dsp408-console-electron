@@ -21,6 +21,28 @@
   <script src="./app.js" defer></script>
 </head>
 <body>
+  <svg class="icon-definitions" xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true">
+    <defs>
+      <symbol id="icon-refresh" viewBox="0 0 24 24"><path d="M20 9a8 8 0 1 0 .1 6M20 4v5h-5"/></symbol>
+      <symbol id="icon-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+      <symbol id="icon-settings" viewBox="0 0 24 24"><path d="M3 7h7m4 0h7M3 17h11m4 0h3"/><circle cx="12" cy="7" r="2"/><circle cx="16" cy="17" r="2"/></symbol>
+      <symbol id="icon-eq" viewBox="0 0 24 24"><path d="M2 17h3c4 0 3-11 7-11s3 11 7 11h3"/></symbol>
+      <symbol id="icon-routing" viewBox="0 0 24 24"><path d="M6 12h4c3 0 2-6 5-6h3m-8 6c3 0 2 6 5 6h3"/><circle cx="4" cy="12" r="2"/><circle cx="20" cy="6" r="2"/><circle cx="20" cy="18" r="2"/></symbol>
+      <symbol id="icon-crossover" viewBox="0 0 24 24"><path d="M2 5h3c6 0 8 14 14 14h3M2 19h3c6 0 8-14 14-14h3"/></symbol>
+      <symbol id="icon-gate" viewBox="0 0 24 24"><path d="M2 18h8l4-12h8"/></symbol>
+      <symbol id="icon-compressor" viewBox="0 0 24 24"><path d="M3 3v18h18M6 17l6-7 9-3"/></symbol>
+      <symbol id="icon-limiter" viewBox="0 0 24 24"><path d="M3 4v17h18M6 17l7-9h8"/></symbol>
+      <symbol id="icon-fir" viewBox="0 0 24 24"><path d="M2 17h20M5 17v-3m4 3V4m4 13v3m4-3v-6m4 6v-2"/></symbol>
+      <symbol id="icon-export" viewBox="0 0 24 24"><path d="M12 3v12m-4-4 4 4 4-4M4 15v5h16v-5"/></symbol>
+      <symbol id="icon-tone" viewBox="0 0 24 24"><path d="M2 12c3 0 3-7 6-7s4 14 8 14 4-7 6-7"/></symbol>
+      <symbol id="icon-presets" viewBox="0 0 24 24"><rect x="5" y="8" width="15" height="12" rx="2"/><path d="M3 15V6a2 2 0 0 1 2-2h11M9 12h7"/></symbol>
+    </defs>
+  </svg>
+
+  <template id="control-icon">
+    <svg class="icon" aria-hidden="true"><use></use></svg>
+  </template>
+
   <header class="topbar">
     <div class="shell topbar-layout">
       <div class="brand">
@@ -61,7 +83,7 @@
             <label for="usb-device" data-i18n="usbDevice">USB device</label>
             <select id="usb-device" disabled></select>
           </div>
-          <button id="usb-refresh" class="usb-only" type="button" data-i18n="usbRefresh" disabled>Refresh</button>
+          <button id="usb-refresh" data-icon="refresh" class="usb-only" type="button" data-i18n-action="usbRefresh" title="Refresh USB devices" disabled></button>
           <div class="connection-actions">
             <button id="connect" type="submit" class="primary" data-i18n="connect" disabled>Connect</button>
             <button id="disconnect" type="button" data-i18n="disconnect" disabled>Disconnect</button>
@@ -80,8 +102,8 @@
       </div>
       <div class="connection-footer">
         <p id="status-message" class="status-message" role="status">Connect to a DSP on the local network.</p>
-        <button id="open-test-tone" type="button" aria-haspopup="dialog" data-i18n="testToneTitle" hidden>Test tone</button>
-        <button id="open-presets" type="button" aria-haspopup="dialog" data-i18n="presetDirectory" hidden>Presets</button>
+        <button id="open-test-tone" data-icon="tone" type="button" aria-haspopup="dialog" hidden><span data-i18n="testToneTitle">Test tone</span></button>
+        <button id="open-presets" data-icon="presets" type="button" aria-haspopup="dialog" hidden><span data-i18n="presetDirectory">Presets</span></button>
       </div>
       <p id="meter-status" class="status-message" data-state="pending" role="status" hidden></p>
       <p id="mini-status" class="status-message" role="status" hidden></p>
@@ -91,8 +113,8 @@
     <section class="bank input-bank" aria-labelledby="inputs-title">
       <div class="bank-heading">
         <h2 id="inputs-title" data-i18n="inputs">Inputs</h2>
-        <button id="open-gates" type="button" aria-haspopup="dialog" data-i18n="gateTitle" hidden>Input gates</button>
-        <button id="open-input-compressors" type="button" aria-haspopup="dialog" data-i18n="inputCompressors" hidden>Input compressors</button>
+        <button id="open-gates" data-icon="gate" type="button" aria-haspopup="dialog" hidden><span data-i18n="gateTitle">Input gates</span></button>
+        <button id="open-input-compressors" data-icon="compressor" type="button" aria-haspopup="dialog" hidden><span data-i18n="inputCompressors">Input compressors</span></button>
       </div>
       <div id="inputs" class="channel-grid"></div>
     </section>
@@ -100,13 +122,13 @@
     <section class="bank output-bank" aria-labelledby="outputs-title">
       <div class="bank-heading">
         <h2 id="outputs-title" data-i18n="outputs">Outputs</h2>
-        <button id="open-channel-settings" type="button" aria-haspopup="dialog" data-i18n="channelSettings" hidden>Channel settings</button>
-        <button id="open-peq" type="button" aria-haspopup="dialog" data-i18n="equalizer" hidden>Equalizer</button>
-        <button id="open-matrix" type="button" aria-haspopup="dialog" data-i18n="matrixTitle" hidden>Routing matrix</button>
-        <button id="open-limiters" type="button" aria-haspopup="dialog" data-i18n="limiterTitle" hidden>Limiters</button>
-        <button id="open-output-compressors" type="button" aria-haspopup="dialog" data-i18n="outputCompressors" hidden>Output compressors</button>
-        <button id="open-fir-generator" type="button" aria-haspopup="dialog" data-i18n="firGeneratorTitle" hidden>FIR generator</button>
-        <button id="open-fir-export" type="button" aria-haspopup="dialog" data-i18n="firExportTitle" hidden>Export FIR coefficients</button>
+        <button id="open-channel-settings" data-icon="settings" type="button" aria-haspopup="dialog" hidden><span data-i18n="channelSettings">Channel settings</span></button>
+        <button id="open-peq" data-icon="eq" type="button" aria-haspopup="dialog" hidden><span data-i18n="equalizer">Equalizer</span></button>
+        <button id="open-matrix" data-icon="routing" type="button" aria-haspopup="dialog" hidden><span data-i18n="matrixTitle">Routing matrix</span></button>
+        <button id="open-limiters" data-icon="limiter" type="button" aria-haspopup="dialog" hidden><span data-i18n="limiterTitle">Limiters</span></button>
+        <button id="open-output-compressors" data-icon="compressor" type="button" aria-haspopup="dialog" hidden><span data-i18n="outputCompressors">Output compressors</span></button>
+        <button id="open-fir-generator" data-icon="fir" type="button" aria-haspopup="dialog" hidden><span data-i18n="firGeneratorTitle">FIR generator</span></button>
+        <button id="open-fir-export" data-icon="export" type="button" aria-haspopup="dialog" hidden><span data-i18n="firExportTitle">Export FIR coefficients</span></button>
       </div>
       <div id="outputs" class="channel-grid"></div>
     </section>
@@ -116,8 +138,8 @@
     <header class="settings-header">
       <h2 id="test-tone-title" data-i18n="testToneTitle">Test tone</h2>
       <div class="matrix-actions">
-        <button id="test-tone-refresh" type="button" data-i18n="testToneRefresh">Refresh</button>
-        <button id="close-test-tone" type="button" autofocus data-i18n="close">Close</button>
+        <button id="test-tone-refresh" data-icon="refresh" type="button" data-i18n-action="testToneRefresh" title="Refresh test tone settings"></button>
+        <button id="close-test-tone" data-icon="close" type="button" autofocus data-i18n-action="close" title="Close"></button>
       </div>
     </header>
     <p id="test-tone-read-only" class="status-message" data-i18n="testToneReadOnly" hidden>Test tone settings are read-only.</p>
@@ -139,7 +161,7 @@
   <dialog id="fir-export-dialog" aria-labelledby="fir-export-title" aria-describedby="fir-export-description">
     <header class="settings-header">
       <h2 id="fir-export-title" data-i18n="firExportTitle">Export FIR coefficients</h2>
-      <button id="close-fir-export" type="button" data-i18n="close">Close</button>
+      <button id="close-fir-export" data-icon="close" type="button" data-i18n-action="close" title="Close"></button>
     </header>
     <p id="fir-export-description" class="status-message" data-i18n="firExportDescription">Export the first 512 stored FIR coefficients as a text file.</p>
     <form id="fir-export-form" class="settings-controls settings-chooser">
@@ -156,8 +178,8 @@
     <header class="settings-header">
       <h2 id="fir-generator-title" data-i18n="firGeneratorTitle">FIR generator</h2>
       <div class="matrix-actions">
-        <button id="fir-generator-refresh" type="button" data-i18n="firGeneratorRefresh">Refresh</button>
-        <button id="close-fir-generator" type="button" autofocus data-i18n="close">Close</button>
+        <button id="fir-generator-refresh" data-icon="refresh" type="button" data-i18n-action="firGeneratorRefresh" title="Refresh FIR generators"></button>
+        <button id="close-fir-generator" data-icon="close" type="button" autofocus data-i18n-action="close" title="Close"></button>
       </div>
     </header>
     <p id="fir-generator-status" class="status-message" role="status" hidden></p>
@@ -217,8 +239,8 @@
     <header class="settings-header">
       <h2 id="compressor-title" data-i18n="inputCompressors">Input compressors</h2>
       <div class="matrix-actions">
-        <button id="compressor-refresh" type="button" data-i18n="compressorRefresh">Refresh</button>
-        <button id="close-compressors" type="button" autofocus data-i18n="close">Close</button>
+        <button id="compressor-refresh" data-icon="refresh" type="button" data-i18n-action="compressorRefresh" title="Refresh compressors"></button>
+        <button id="close-compressors" data-icon="close" type="button" autofocus data-i18n-action="close" title="Close"></button>
       </div>
     </header>
     <p id="compressor-status" class="status-message" role="status" hidden></p>
@@ -287,8 +309,8 @@
     <header class="settings-header">
       <h2 id="gate-title" data-i18n="gateTitle">Input gates</h2>
       <div class="matrix-actions">
-        <button id="gate-refresh" type="button" data-i18n="gateRefresh">Refresh</button>
-        <button id="close-gates" type="button" autofocus data-i18n="close">Close</button>
+        <button id="gate-refresh" data-icon="refresh" type="button" data-i18n-action="gateRefresh" title="Refresh gates"></button>
+        <button id="close-gates" data-icon="close" type="button" autofocus data-i18n-action="close" title="Close"></button>
       </div>
     </header>
     <p id="gate-status" class="status-message" role="status" hidden></p>
@@ -342,8 +364,8 @@
     <header class="settings-header">
       <h2 id="limiter-title" data-i18n="limiterTitle">Limiters</h2>
       <div class="matrix-actions">
-        <button id="limiter-refresh" type="button" data-i18n="limiterRefresh">Refresh</button>
-        <button id="close-limiters" type="button" autofocus data-i18n="close">Close</button>
+        <button id="limiter-refresh" data-icon="refresh" type="button" data-i18n-action="limiterRefresh" title="Refresh limiters"></button>
+        <button id="close-limiters" data-icon="close" type="button" autofocus data-i18n-action="close" title="Close"></button>
       </div>
     </header>
     <p id="limiter-status" class="status-message" role="status" hidden></p>
@@ -402,8 +424,8 @@
     <header class="settings-header">
       <h2 id="preset-title" data-i18n="presetDirectory">Presets</h2>
       <div class="preset-actions">
-        <button id="preset-refresh" type="button" data-i18n="presetRefresh">Refresh</button>
-        <button id="close-presets" type="button" autofocus data-i18n="close">Close</button>
+        <button id="preset-refresh" data-icon="refresh" type="button" data-i18n-action="presetRefresh" title="Refresh presets"></button>
+        <button id="close-presets" data-icon="close" type="button" autofocus data-i18n-action="close" title="Close"></button>
       </div>
     </header>
     <dl class="preset-summary">
@@ -448,8 +470,8 @@
     <header class="settings-header">
       <h2 id="matrix-title" data-i18n="matrixTitle">Routing matrix</h2>
       <div class="matrix-actions">
-        <button id="matrix-refresh" type="button" data-i18n="matrixRefresh">Refresh</button>
-        <button id="close-matrix" type="button" data-i18n="close" autofocus>Close</button>
+        <button id="matrix-refresh" data-icon="refresh" type="button" data-i18n-action="matrixRefresh" title="Refresh routing matrix"></button>
+        <button id="close-matrix" data-icon="close" type="button" data-i18n-action="close" title="Close" autofocus></button>
       </div>
     </header>
     <p id="matrix-status" class="status-message" role="status" hidden></p>
@@ -502,14 +524,14 @@
   <dialog id="peq-dialog" aria-labelledby="peq-title">
     <header class="settings-header">
       <h2 id="peq-title" data-i18n="peqTitle">Parametric EQ</h2>
-      <button id="close-peq" type="button" data-i18n="close">Close</button>
+      <button id="close-peq" data-icon="close" type="button" data-i18n-action="close" title="Close"></button>
     </header>
     <div class="peq-toolbar">
       <div class="field settings-chooser">
         <label for="peq-channel" data-i18n="channel">Channel</label>
         <select id="peq-channel" autofocus></select>
       </div>
-      <button id="peq-refresh" type="button" data-i18n="peqRefresh">Refresh bands</button>
+      <button id="peq-refresh" data-icon="refresh" type="button" data-i18n-action="peqRefresh" title="Refresh bands"></button>
     </div>
     <p id="peq-status" class="status-message" role="status" hidden></p>
     <p id="peq-global-bypass" class="status-message" hidden></p>
@@ -559,7 +581,7 @@
   <dialog id="channel-settings" aria-labelledby="settings-title">
     <header class="settings-header">
       <h2 id="settings-title" data-i18n="channelSettings">Channel settings</h2>
-      <button id="close-channel-settings" type="button" data-i18n="close">Close</button>
+      <button id="close-channel-settings" data-icon="close" type="button" data-i18n-action="close" title="Close"></button>
     </header>
     <div class="field settings-chooser">
       <label for="settings-channel" data-i18n="channel">Channel</label>
@@ -621,7 +643,7 @@
       </form>
     </div>
     <section id="settings-crossover" aria-labelledby="settings-crossover-title" hidden>
-      <h3 id="settings-crossover-title" data-i18n="crossover">Crossover</h3>
+      <h3 id="settings-crossover-title" data-icon="crossover"><span data-i18n="crossover">Crossover</span></h3>
     </section>
     <p id="settings-read-only" class="status-message" data-i18n="usbChannelSettingsReadOnly" hidden>Delay, polarity and crossover are read-only over USB.</p>
     <p id="settings-status" class="status-message" role="status" hidden></p>

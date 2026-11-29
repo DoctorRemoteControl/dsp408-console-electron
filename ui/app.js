@@ -85,6 +85,11 @@ function selectLanguage(nextLanguage) {
   for (const element of document.querySelectorAll("[data-i18n]")) {
     setText(element, translate(element.dataset.i18n));
   }
+  for (const button of document.querySelectorAll("[data-i18n-action]")) {
+    const label = translate(button.dataset.i18nAction);
+    button.setAttribute("aria-label", label);
+    button.title = label;
+  }
   if (hostField.validity.customError || portField.validity.customError) validateConnectionFields();
   renderUsbOptions();
   render();
@@ -701,6 +706,13 @@ function createChannel(id, index) {
 }
 
 const cards = channelNames.map(createChannel);
+
+const controlIcon = document.querySelector("#control-icon").content.firstElementChild;
+for (const element of document.querySelectorAll("[data-icon]")) {
+  const icon = controlIcon.cloneNode(true);
+  icon.querySelector("use").setAttribute("href", "#icon-" + element.dataset.icon);
+  element.prepend(icon);
+}
 
 languageSelector.addEventListener("change", () => {
   const selected = languageSelector.value;
