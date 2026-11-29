@@ -26,8 +26,14 @@ npm start
   select the device and **Connect**. On Linux, follow the [device access
   instructions](#linux-usb). Windows x64 uses the bundled HIDAPI backend.
 
-Use one active controller session per DSP. You can try preset recall and
-store without connecting a device. [Mini preset simulation](#mini-preset-simulation)
+Use one active controller session per DSP.
+
+For a 4x4 Mini or Mini Pro V010, connect in **USB** mode on Linux or Windows
+x64. The meter view shows four inputs and four outputs. Open **Channel
+settings** for settings readback and **Change link group** for checked link
+edits. Open **Presets** to read the directory. To try preset recall and store
+offline, disconnect and open **Mini preset simulation**.
+[Mini USB settings](#mini-and-mini-pro-over-usb) · [Mini preset simulation](#mini-preset-simulation)
 
 ## Firmware support
 
@@ -38,7 +44,7 @@ store without connecting a device. [Mini preset simulation](#mini-preset-simulat
 | FIR408 V0115P | Live meters and channel link edits | Live meters and read-only channel links | Same reads as Linux |
 | DSP204 and DSP206 V0104 / V0104P | Live meters and channel link, gain, mute, delay, crossover, PEQ, routing, dynamics and test tone edits | Live meters and read-only crossovers and channel links | Same reads as Linux |
 | DSP408 V0104P | Live meters, channel link edits and read-only crossovers, dynamics and test tone | Live meters and read-only crossovers, channel links, dynamics and test tone | Same reads as Linux |
-| `4x4MINI V010` and `4x4MINIPRO V010` | — | Live meters, channel link edits and read-only settings and preset directory | Same reads and channel link edits as Linux |
+| `4x4MINI V010` and `4x4MINIPRO V010` | USB HID connection required | Live meters, read-only settings and preset directory, and checked channel link edits | Live meters, read-only settings and preset directory, and checked channel link edits |
 
 The verification section records simulator, firmware replay and hardware
 checks. [Verify](#verify)
@@ -389,8 +395,10 @@ failures. USB tests also check report boundaries, device selection, and
 restricted writes. DSP204 and DSP206 LAN crossover and dynamics edits also
 passed loopbacks against the original V0104 and V0104P ARM firmware. Physical
 checks on those two models are pending. The renderer tests cover offline Mini
-preset recall and store and channel link preview, apply and resume. Native
-Windows app execution and USB tests on Windows hardware are pending.
+preset recall and store and channel link preview, apply and resume. Mini and
+Mini Pro USB behavior was checked with simulated devices. Physical Mini and
+Mini Pro USB sessions, native Windows app execution and USB tests on Windows
+hardware are pending.
 
 The [GitHub Actions workflow](.github/workflows/verify.yml) runs the
 tests on Linux and Windows. The Windows job also builds and checks the
