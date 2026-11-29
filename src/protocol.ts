@@ -16,7 +16,7 @@ const ACTIVE_PRESET_NAME_OFFSET = 2;
 const PRESET_NAME_SIZE = 14;
 const FIRST_OUTPUT = 4;
 export const DSP408_V0104P = 'DSP408 V0104P';
-export const FIR_LINK_READ_ONLY_FIRMWARE = 'FIR408 V0115P';
+export const FIR408_V0115P = 'FIR408 V0115P';
 const MINI_CHANNEL_COUNT = 8;
 const METER_CHANNELS = Array.from({ length: CHANNEL_COUNT }, (_, index) => index);
 const MINI_METER_CHANNELS = METER_CHANNELS.slice(0, MINI_CHANNEL_COUNT);
@@ -124,8 +124,8 @@ const TEST_TONE_SINE_FREQUENCIES_HZ: readonly number[] = Object.freeze([
   800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000,
 ]);
 
-type MeterOnlyFirmware = typeof DSP408_V0104P | typeof FIR_LINK_READ_ONLY_FIRMWARE | CompactClassicFirmware | MiniFirmware;
-type ProfileFirmware = Exclude<Firmware, MeterOnlyFirmware> | typeof FIR_LINK_READ_ONLY_FIRMWARE;
+type MeterOnlyFirmware = typeof DSP408_V0104P | typeof FIR408_V0115P | CompactClassicFirmware | MiniFirmware;
+type ProfileFirmware = Exclude<Firmware, MeterOnlyFirmware> | typeof FIR408_V0115P;
 export type TestToneFirmware = 'DSP408 V0104' | typeof DSP408_V0104P | CompactClassicFirmware;
 type CompactMeterProfile = Pick<Profile, 'blockCount' | 'lastBlockSize'> & { channels: readonly number[] };
 
@@ -153,7 +153,7 @@ const FIR_PROFILE: Profile = {
 const PROFILES: Record<ProfileFirmware, Profile> = {
   'DSP408 V0104': CLASSIC_PROFILE,
   'FIR408 V0113P': FIR_PROFILE,
-  [FIR_LINK_READ_ONLY_FIRMWARE]: FIR_PROFILE,
+  [FIR408_V0115P]: FIR_PROFILE,
 };
 
 export function isMiniFirmware(firmware: string | null): firmware is MiniFirmware {
@@ -165,7 +165,7 @@ export function isCompactClassicFirmware(firmware: string | null): firmware is C
 }
 
 export function isMeterOnlyFirmware(firmware: string | null): firmware is MeterOnlyFirmware {
-  return firmware === DSP408_V0104P || firmware === FIR_LINK_READ_ONLY_FIRMWARE ||
+  return firmware === DSP408_V0104P || firmware === FIR408_V0115P ||
     isCompactClassicFirmware(firmware) || isMiniFirmware(firmware);
 }
 
@@ -175,7 +175,7 @@ export function meterChannelIndexes(firmware: Firmware): readonly number[] {
 }
 
 function profileFor(firmware: Firmware): Profile {
-  if (isMeterOnlyFirmware(firmware) && firmware !== FIR_LINK_READ_ONLY_FIRMWARE) {
+  if (isMeterOnlyFirmware(firmware) && firmware !== FIR408_V0115P) {
     throw new Error('Unsupported DSP settings firmware');
   }
   return PROFILES[firmware];
@@ -305,10 +305,14 @@ export function readBlockRequest(block: number): Buffer {
   return requestCommand(0x27, [block]);
 }
 
+function configurationGeometry(firmware: Firmware): Pick<Profile, 'blockCount' | 'lastBlockSize'> {
+  if (isMiniFirmware(firmware)) return { blockCount: 10, lastBlockSize: 30 };
+  if (isCompactClassicFirmware(firmware)) return COMPACT_METERS[firmware];
+  return firmware === DSP408_V0104P ? CLASSIC_PROFILE : profileFor(firmware);
+}
+
 export function readBlockReply(payload: Uint8Array, firmware: Firmware, block: number): Buffer {
-  const geometry = isMiniFirmware(firmware) ? { blockCount: 10, lastBlockSize: 30 }
-    : isCompactClassicFirmware(firmware) ? COMPACT_METERS[firmware]
-    : firmware === DSP408_V0104P ? CLASSIC_PROFILE : profileFor(firmware);
+  const geometry = configurationGeometry(firmware);
   checkInteger(block, geometry.blockCount - 1, 'Block');
   const size = block === geometry.blockCount - 1 ? geometry.lastBlockSize : BLOCK_SIZE;
   if (!isReply(payload, 0x24) || payload[4] !== block || payload.length !== size + 5) {
@@ -346,7 +350,7 @@ export function decodeTestToneWords(data: Buffer, offset: number): TestToneState
 }
 
 export function configurationBlockCount(firmware: Firmware): number {
-  return profileFor(firmware).blockCount;
+  return configurationGeometry(firmware).blockCount;
 }
 
 export function requiredBlocks(firmware: Firmware): readonly number[] {
@@ -407,7 +411,7 @@ export function channelNameWrite(channel: number, name: string): { payload: Buff
 
 export function presetSlotCount(firmware: Firmware): number {
   if (isMiniFirmware(firmware)) return 30;
-  return firmware === 'FIR408 V0113P' ? 19 : 20;
+  return firmware === 'FIR408 V0113P' || firmware === FIR408_V0115P ? 19 : 20;
 }
 
 export function readActivePresetName(blocks: ReadonlyMap<number, Uint8Array>): Buffer | null {
@@ -643,7 +647,7 @@ export function crossoverLinkAddresses(firmware: Firmware, channel: number): rea
     ? channelLinkAddresses(firmware, channel) : compactCrossoverLinkAddresses(firmware, channel);
 }
 
-function channelLinkAddresses(firmware: Firmware, channel: number): readonly number[] {
+export function channelLinkAddresses(firmware: Firmware, channel: number): readonly number[] {
   if (isMiniFirmware(firmware)) {
     const input = channel < FIRST_OUTPUT;
     return Array.from({ length: 4 }, (_, i) => input ? 38 + 24 * i : 184 + 74 * i);
@@ -671,7 +675,7 @@ export function isUnlinkedChannel(links: readonly (number | null)[], channel: nu
   return links[target] === (1 << target) && validLinkBank(links);
 }
 
-function validLinkBank(links: readonly (number | null)[]): boolean {
+export function validLinkBank(links: readonly (number | null)[]): boolean {
   // Owner words form a disjoint partition. Followers have zero and an earlier owner.
   let covered = 0;
   for (const [index, mask] of links.entries()) {

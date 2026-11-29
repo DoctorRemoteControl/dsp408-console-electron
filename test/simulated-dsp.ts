@@ -49,7 +49,7 @@ export function simulatedResponses(firmware: Firmware, behavior: Behavior = 'nor
         if (behavior === 'missing-live-meter' && ++meterRequests === 2) return null;
         return reply(command, Buffer.alloc(fir ? 42 : 38));
       case 0x30: case 0x31: case 0x32: case 0x33: case 0x36: case 0x38: case 0x3a: case 0x3d: case 0x3e: case 0x3f:
-      case 0x39: case 0x41: case 0x4b: case 0x4c:
+      case 0x39: case 0x3b: case 0x41: case 0x4b: case 0x4c:
         return reply(1);
       case 0x34:
         if (compact) return reply(1);

@@ -357,7 +357,8 @@ function renderChannelSettings(status, writeReady) {
   const editReady = writeReady && !readOnly;
   settingsTiming.hidden = classicReadOnly || firLinkReadOnly || (compact && !compactScalarControls());
   settingsPolarity.form.hidden = compact;
-  setText(settingsReadOnly, translate(miniMeter() ? "miniSettingsReadOnly" : firLinkReadOnly ? "settingsReadOnly"
+  setText(settingsReadOnly, translate(snapshot.linkEditEndpoint && readOnly ? "linkSettingsScope"
+    : miniMeter() ? "miniSettingsReadOnly" : firLinkReadOnly ? "settingsReadOnly"
     : compact || classicReadOnly ? "crossoverReadOnly" : "usbChannelSettingsReadOnly"));
   settingsDialog.dataset.readOnly = String(readOnly);
   settingsReadOnly.hidden = !readOnly;

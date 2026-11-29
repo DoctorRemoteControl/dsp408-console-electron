@@ -1,5 +1,10 @@
 import { decodeMiniSettings, miniName, type MiniChannelReadback } from './mini-settings.js';
 import { isIP } from 'node:net';
+import { isDeepStrictEqual } from 'node:util';
+import {
+  buildLinkEdit, configurationHash, linkEditEndpoint, linkEditProgress, linkMasks, linkRecoverySignature,
+  masksAfter, restoreLinkPlan, sameMasks, supportsChannelLinkEditing, verifyLinkFirBudget,
+} from './channel-link-edit.js';
 import {
   BLOCK_SIZE, canWriteFirGenerator, CHANNEL_LABEL_SIZE, channelLinkBlocks, channelNameBlocks, channelNameWrite,
   classicMeterBlocks, decodeMiniMeters, meterChannelIndexes, MINI_METER_BLOCKS, compressorBlocks, compressorChannels,
@@ -11,7 +16,7 @@ import {
   decodeFirMode, decodeFirWindow, decodeGateRecord, DSP408_V0104P,
   decodeLimiterRecord, decodeMatrixRow, decodeMeters, decodeName, decodePeqRecord, delayWrite, encodeCompressorRecord,
   encodeCrossoverTarget, encodeFirGeneratorTarget, expectedCompactPeqState, encodeFirMode, encodeGateRecord, encodeLimiterRecord, encodePeqTarget,
-  encodePresetName, FIR_EXPORT_TAPS, FIR_GENERATOR_RECORD_SIZE, FIR_LINK_READ_ONLY_FIRMWARE, FIR_WINDOW_TAPS,
+  encodePresetName, FIR_EXPORT_TAPS, FIR_GENERATOR_RECORD_SIZE, FIR408_V0115P, FIR_WINDOW_TAPS,
   firGeneratorBlocks, firGeneratorWrite,
   firModeLocation, firWindowRequest, gainWrite,
   gateBlocks, gateChannels, GATE_RECORD_SIZE,
@@ -29,7 +34,7 @@ import {
 import { ResponseTimeout, TcpTransport } from './transport.js';
 import { isUsbDevicePath, UsbTransport } from './usb-transport.js';
 import type {
-  ActivePreset, ChannelLinkGroup, ChannelNameEditResult, ChannelState, CompressorEditResult, CompressorState,
+  ActivePreset, ChannelLinkEditPlan, ChannelLinkGroup, ChannelLinkOperation, ChannelNameEditResult, ChannelState, CompressorEditResult, CompressorState,
   CompressorValues, ConnectionTarget, CrossoverEditResult, CrossoverPass, CrossoverState,
   DspTransport, Firmware, FirGeneratorEditResult, FirGeneratorState, FirGeneratorValues, FirMode, FirModeEditResult,
   GateEditResult, GateState, GateValues,
@@ -46,6 +51,7 @@ const FIR_EXPORT_FIRST_TAPS = new Map([[0, 0], [1, 2048], [11, 15360]]);
 const FIR_EXPORT_TIMEOUT = 10_000;
 const REQUEST_TIMEOUT = 1_200;
 const PRESET_ACK_TIMEOUT = 10_000;
+const LINK_ACK_TIMEOUT = 10_000;
 const FACTORY_PRESET_NAME = Buffer.from('Default Preset', 'ascii');
 const PRESET_STORE_ERROR = 'The preset save could not be verified. Reconnect and check the preset directory.';
 const PRESET_READBACK_ERROR =
@@ -54,7 +60,7 @@ const STARTUP_READ_TIMEOUT = 500;
 const MAX_CONSECUTIVE_STARTUP_TIMEOUTS = 3;
 const MAX_CONFIGURATION_PASSES = 3;
 const METER_INTERVAL = 200;
-type CompactControl = 'mini' | 'crossover' | 'scalar' | 'peq' | 'matrix' | 'dynamics' | 'testTone';
+type CompactControl = 'mini' | 'crossover' | 'scalar' | 'peq' | 'matrix' | 'dynamics' | 'testTone' | 'links';
 type DynamicsParameter = 'input gates' | 'compressors' | 'output limiters';
 
 type Session = {
@@ -67,6 +73,9 @@ type Session = {
   timing: ReturnType<typeof decodeChannelTiming>[];
   crossovers: (CrossoverState | null)[];
   linkGroups?: (ChannelLinkGroup | null)[];
+  linkEditEndpoint?: string;
+  linkPreview?: ChannelLinkEditPlan;
+  linkRecovery?: ChannelLinkEditPlan;
   firModes: (FirMode | null | undefined)[];
   activePreset: ActivePreset | null;
   testTone: TestToneState | null;
@@ -81,6 +90,7 @@ type Session = {
 
 type ReadySession = Session & { transport: DspTransport; firmware: Firmware };
 type LanSession = ReadySession & { transport: TcpTransport };
+type LinkEditSession = ReadySession & { linkEditEndpoint: string };
 type TestToneSession = ReadySession & { firmware: TestToneFirmware };
 type TestToneWriteSession = LanSession & { firmware: Exclude<TestToneFirmware, typeof DSP408_V0104P> };
 
@@ -160,7 +170,7 @@ export class DesktopController {
     return this.state;
   }
 
-  async connect(rawTarget: ConnectionTarget): Promise<Snapshot> {
+  async connect(rawTarget: ConnectionTarget, savedLinkPlans?: readonly ChannelLinkEditPlan[]): Promise<Snapshot> {
     const target = validateTarget(rawTarget);
     this.release();
     const kind = target.transport ?? 'tcp';
@@ -170,6 +180,7 @@ export class DesktopController {
       blocks: new Map(), channelNames: [], timing: [], crossovers: [], firModes: [], activePreset: null, testTone: null,
       meters: [], awaitingFreshMeters: false, presetChange: null,
       queue: Promise.resolve(), timer: null,
+      linkEditEndpoint: target.transport === 'usb' ? undefined : linkEditEndpoint(target),
     };
     this.live = session;
 
@@ -182,7 +193,7 @@ export class DesktopController {
         throw new Error('The connection was cancelled.');
       }
       session.transport = transport;
-      const firmware = await this.initialize(transport, session);
+      const firmware = await this.initialize(transport, session, savedLinkPlans);
       session.firmware = firmware;
       const ready = session as ReadySession;
       await this.readMeters(ready);
@@ -420,6 +431,104 @@ export class DesktopController {
     });
   }
 
+  async planChannelLinkEdit(operation: ChannelLinkOperation, channels: readonly number[]): Promise<ChannelLinkEditPlan> {
+    const session = this.linkEditSession(false);
+    return this.enqueue(session, async () => {
+      session.linkPreview = undefined;
+      const { blocks, bytes, slot } = await this.readLinkConfiguration(session);
+      const beforeMasks = linkMasks(session.firmware, blocks);
+      const edit = buildLinkEdit(session.firmware, operation, channels, beforeMasks);
+      const plan: ChannelLinkEditPlan = {
+        operation, channels: edit.channels, members: edit.members, beforeMasks,
+        firmware: session.firmware, endpoint: session.linkEditEndpoint, activeSlot: slot,
+        configHash: configurationHash(bytes), recoverySignature: linkRecoverySignature(edit, session.firmware, bytes),
+        firTaps: verifyLinkFirBudget(edit, session.firmware, bytes),
+      };
+      session.linkPreview = structuredClone(plan);
+      return plan;
+    });
+  }
+
+  async applyChannelLinkEdit(plan: ChannelLinkEditPlan, resume: boolean): Promise<Snapshot> {
+    const session = this.linkEditSession(true);
+    return this.enqueue(session, async () => {
+      const approved = resume === true ? session.linkRecovery : session.linkPreview;
+      if (typeof resume !== 'boolean' || !approved || !isDeepStrictEqual(approved, plan)) {
+        throw new Error(resume ? 'Reconnect with the matching saved link plan.' : 'Review the link change before applying it.');
+      }
+      const { firmware } = session;
+      const edit = buildLinkEdit(firmware, plan.operation, plan.channels, plan.beforeMasks);
+      const before = await this.readLinkConfiguration(session);
+      let step = resume ? linkEditProgress(edit, linkMasks(firmware, before.blocks)) : 0;
+      const matchesConfiguration = ({ slot, bytes }: typeof before) => slot === plan.activeSlot &&
+        linkRecoverySignature(edit, firmware, bytes) === plan.recoverySignature &&
+        (step !== 0 || configurationHash(bytes) === plan.configHash);
+      if (!matchesConfiguration(before)) throw new Error('The active settings or preset changed since the link plan was reviewed.');
+      verifyLinkFirBudget(edit, firmware, before.bytes);
+
+      session.linkPreview = undefined;
+      try {
+        for (const { selector, mask } of edit.rows.slice(step)) {
+          await this.checkLinkPreset(session, plan.activeSlot);
+          await this.sendLinkCommand(session, requestCommand(0x3b, [selector, mask]));
+          const actual = linkMasks(firmware, await this.readConfigurationBlocks(session, channelLinkBlocks(firmware)));
+          if (!sameMasks(masksAfter(edit, ++step), actual)) {
+            throw new Error('The DSP did not confirm the expected link row.');
+          }
+        }
+        await this.checkLinkPreset(session, plan.activeSlot);
+        await this.sendLinkCommand(session, requestCommand(0x12));
+        const after = await this.readLinkConfiguration(session);
+        if (!matchesConfiguration(after) || !sameMasks(masksAfter(edit, step), linkMasks(firmware, after.blocks))) {
+          throw new Error('The completed settings do not match the link plan.');
+        }
+        this.installLinkConfiguration(session, after.blocks, after.slot);
+        session.linkRecovery = undefined;
+        this.publishPresetChange(session);
+        return this.state;
+      } catch (error) {
+        const text = 'Link change could not be verified. Reconnect and apply the saved plan.';
+        this.fail(session, text);
+        throw new Error(text, { cause: error });
+      }
+    });
+  }
+
+  private async readLinkConfiguration(session: LinkEditSession) {
+    const slot = await this.readPresetSelector(session);
+    const indices = Array.from({ length: configurationBlockCount(session.firmware) }, (_, index) => index);
+    const blocks = await this.readConfigurationBlocks(session, indices);
+    await this.checkLinkPreset(session, slot);
+    return { slot, blocks, bytes: Buffer.concat([...blocks.values()]) };
+  }
+
+  private async checkLinkPreset(session: LinkEditSession, slot: number): Promise<void> {
+    this.assertActive(session);
+    if (await this.readPresetSelector(session) !== slot) throw new Error('The active preset changed during the link settings read.');
+    this.assertActive(session);
+  }
+
+  private async sendLinkCommand(session: LinkEditSession, command: Buffer): Promise<void> {
+    if (session.transport instanceof TcpTransport) await session.transport.discardBufferedReplies();
+    this.assertActive(session);
+    const ack = await session.transport.request(command, reply => isReply(reply, 0x01), LINK_ACK_TIMEOUT);
+    if (!isAck(ack)) throw new Error('Invalid DSP link acknowledgment.');
+  }
+
+  private installLinkConfiguration(session: LinkEditSession, blocks: Map<number, Uint8Array>, slot: number): void {
+    const { firmware } = session;
+    if (firmware === 'DSP408 V0104') {
+      this.installLanConfiguration(session, firmware, blocks, slot);
+    } else if (isMiniFirmware(firmware)) {
+      this.installMiniSettings(session, blocks);
+      session.activePreset = { slot, name: miniName(Buffer.from(blocks.get(0)!).subarray(2, 16)).trimEnd() };
+    } else {
+      session.blocks = blocks;
+      session.linkGroups = readChannelLinkGroups(firmware, blocks);
+      if (firmware !== FIR408_V0115P) this.loadCrossovers(session, firmware, blocks);
+    }
+  }
+
   async getPresets(): Promise<PresetDirectory> {
     const mini = isMiniFirmware(this.live?.firmware ?? null);
     const session = mini ? this.readySession(false, 'mini') : this.lanSession(false);
@@ -500,15 +609,18 @@ export class DesktopController {
     return this.enqueue(session, async () => {
       const indices = Array.from({ length: 10 }, (_, index) => index);
       const blocks = await this.readStoredConfiguration(session, 'Mini settings', () => this.readConfigurationBlocks(session, indices));
-      const config = Buffer.concat([...blocks.values()]);
-      const settings = decodeMiniSettings(config);
-      session.blocks = blocks;
-      session.miniChannels = settings.channels;
-      session.linkGroups = readChannelLinkGroups(session.firmware, blocks);
-      session.testTone = settings.testTone;
+      this.installMiniSettings(session, blocks);
       this.updateSnapshot(session, this.state.message);
       return this.state;
     });
+  }
+
+  private installMiniSettings(session: ReadySession, blocks: Map<number, Uint8Array>): void {
+    const settings = decodeMiniSettings(Buffer.concat([...blocks.values()]));
+    session.blocks = blocks;
+    session.miniChannels = settings.channels;
+    session.linkGroups = readChannelLinkGroups(session.firmware, blocks);
+    session.testTone = settings.testTone;
   }
 
   async getTestTone(): Promise<Snapshot> {
@@ -862,7 +974,9 @@ export class DesktopController {
     return blocks;
   }
 
-  private async initialize(transport: DspTransport, session: Session): Promise<Firmware> {
+  private async initialize(
+    transport: DspTransport, session: Session, savedLinkPlans?: readonly ChannelLinkEditPlan[],
+  ): Promise<Firmware> {
     const tcp = transport instanceof TcpTransport ? transport : null;
     const readIdentity = (command: number, check?: (reply: Buffer) => boolean) => {
       const payload = requestCommand(command);
@@ -872,6 +986,10 @@ export class DesktopController {
     await transport.waitForReady(500);
     await readIdentity(0x10, reply => reply[2] === 2);
     const firmware = identifyFirmware([await readIdentity(0x13)]);
+    if (!tcp && transport.usbMiniLinkAuthorized) session.linkEditEndpoint = transport.usbLinkEndpoint;
+    if (session.linkEditEndpoint) {
+      session.linkRecovery = restoreLinkPlan(savedLinkPlans, firmware, session.linkEditEndpoint, session.kind);
+    }
     if (isMiniFirmware(firmware)) {
       if (session.kind !== 'usb') throw new Error('Mini DSP meters require a USB connection.');
       for (const block of MINI_METER_BLOCKS) {
@@ -879,7 +997,7 @@ export class DesktopController {
       }
       return firmware;
     }
-    if (firmware === FIR_LINK_READ_ONLY_FIRMWARE) {
+    if (firmware === FIR408_V0115P) {
       for (const block of channelLinkBlocks(firmware)) {
         session.blocks.set(block, await this.readBlock(transport, firmware, block, Boolean(tcp)));
       }
@@ -913,7 +1031,8 @@ export class DesktopController {
 
     const presetSlot = await this.readLanMetadata(tcp, firmware);
     const blocks = await this.readLanConfiguration(tcp, firmware);
-    await tcp.request(requestCommand(0x12), isAck, REQUEST_TIMEOUT);
+    // Leave the pending link sequence untouched until the user explicitly resumes it.
+    if (!session.linkRecovery) await tcp.request(requestCommand(0x12), isAck, REQUEST_TIMEOUT);
     this.installLanConfiguration(session, firmware, blocks, presetSlot);
     return firmware;
   }
@@ -1367,6 +1486,8 @@ export class DesktopController {
       activePreset: session.activePreset,
       testTone: session.testTone,
       transport: session.kind,
+      ...(session.linkEditEndpoint && supportsChannelLinkEditing(session.firmware, session.kind)
+        ? { linkEditEndpoint: session.linkEditEndpoint, linkRecoveryAvailable: Boolean(session.linkRecovery) } : {}),
       ...(session.miniInput ? { miniInput: session.miniInput } : {}),
       channels: meterChannelIndexes(session.firmware).map((index, meterIndex) => {
         const name = CHANNELS[index];
@@ -1424,10 +1545,12 @@ export class DesktopController {
       (compact === 'scalar' && supportsCompactScalars(session.firmware)) ||
       (compact === 'peq' && supportsCompactPeq(session.firmware)) ||
       (compact === 'matrix' && supportsCompactMatrix(session.firmware)) ||
+      (compact === 'links' && supportsChannelLinkEditing(session.firmware, session.kind)) ||
       ((compact === 'dynamics' || compact === 'testTone') && isCompactClassicFirmware(session.firmware)));
     const classicRead = !forWrite && session.firmware === DSP408_V0104P && (compact === 'dynamics' || compact === 'testTone');
     const miniRead = !forWrite && compact === 'mini' && session.kind === 'usb' && isMiniFirmware(session.firmware);
-    if (isMeterOnlyFirmware(session.firmware) && !compactLan && !classicRead && !miniRead) {
+    const miniLinks = compact === 'links' && session.kind === 'usb' && session.transport.usbMiniLinkAuthorized;
+    if (isMeterOnlyFirmware(session.firmware) && !compactLan && !classicRead && !miniRead && !miniLinks) {
       throw new Error(`${session.firmware} meters are read-only.`);
     }
     if (forWrite && session.presetChange) throw new Error(`Wait for the preset ${session.presetChange} before changing settings.`);
@@ -1441,6 +1564,14 @@ export class DesktopController {
       throw new Error('This setting requires a LAN connection.');
     }
     return session as LanSession;
+  }
+
+  private linkEditSession(forWrite: boolean): LinkEditSession {
+    const live = this.live;
+    if (!live?.firmware || !live.linkEditEndpoint || !supportsChannelLinkEditing(live.firmware, live.kind)) {
+      throw new Error('Link edits require supported LAN firmware or a confirmed Mini USB device.');
+    }
+    return this.readySession(forWrite, 'links') as LinkEditSession;
   }
 
   private testToneSession(forWrite: true): TestToneWriteSession;

@@ -1,5 +1,7 @@
+import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import fs from 'node:fs/promises';
+import { dirname } from 'node:path';
 import { encodeFrame, FrameDecoder, isAck, isMiniFirmware, isReply } from './protocol.js';
 import type { DspTransport, UsbDevice } from './types.js';
 import { isWindowsUsbSelector, listWindowsUsbDevices, openWindowsHid } from './windows-hid.js';
@@ -125,7 +127,7 @@ function decodeReport(report: Buffer): Buffer | undefined {
   return new FrameDecoder().push(report.subarray(0, frameLength))[0];
 }
 
-function validateRequest(command: Buffer, miniConfirmed: boolean): void {
+function validateRequest(command: Buffer, miniConfirmed: boolean, miniLinks: boolean): void {
   if (command.length < 4 || command[0] !== 0 || command[1] !== 1 || command[2] !== command.length - 3) {
     throw new Error('Invalid DSP USB request.');
   }
@@ -146,6 +148,12 @@ function validateRequest(command: Buffer, miniConfirmed: boolean): void {
     case 0x27:
       if (command.length === 5 && command[4] <= 0x1f) return;
       break;
+    case 0x12:
+      if (miniLinks && command.length === 4) return;
+      break;
+    case 0x3b:
+      if (miniLinks && command.length === 6 && command[4] < 8 && command[5] < 16) return;
+      break;
     case 0x34:
       if (command.length === 7 && command[4] === 11 && command.readUInt16LE(5) <= 400) return;
       break;
@@ -157,6 +165,9 @@ function matchesReply(command: Buffer, reply: Buffer): boolean {
   switch (command[3]) {
     case 0x27:
       return isReply(reply, 0x24) && reply[4] === command[4];
+    case 0x12:
+    case 0x3b:
+      return isReply(reply, 0x01);
     case 0x34:
       return isAck(reply);
     default:
@@ -170,12 +181,14 @@ export class UsbTransport implements DspTransport {
   private io = Promise.resolve();
   private gainFirmwareConfirmed = false;
   private miniConfirmed = false;
+  private miniLinkFirmwareConfirmed = false;
   private onClosing: ((closed: Promise<void>) => void) | undefined;
 
   constructor(
     private readonly handle: UsbHidHandle,
     private readonly signal?: AbortSignal,
     private readonly gainWritesSupported = true,
+    readonly usbLinkEndpoint?: string,
   ) {
     if (signal?.aborted) this.abort();
     else signal?.addEventListener('abort', this.abort, { once: true });
@@ -206,6 +219,7 @@ export class UsbTransport implements DspTransport {
 
     const open = async () => {
       let handle: UsbHidHandle | undefined;
+      let linkEndpoint = key;
       try {
         if (windows) {
           signal?.throwIfAborted();
@@ -214,7 +228,9 @@ export class UsbTransport implements DspTransport {
           const device = await inspectDevice(node);
           if (!device) throw new Error(UNSUPPORTED_DEVICE);
           if (!device.accessible) throw new Error(PERMISSION_ERROR);
+          const sysfsDevice = `${HID_CLASS}/${node}/device`;
           const before = await fs.lstat(path);
+          const sysfsPath = await fs.realpath(sysfsDevice);
           if (!before.isCharacterDevice()) throw new Error(UNSUPPORTED_DEVICE);
 
           const { HIDAsync } = await import('node-hid');
@@ -227,12 +243,14 @@ export class UsbTransport implements DspTransport {
           const after = await fs.lstat(path);
           if (info.path !== path || info.vendorId !== 0x0168 || info.productId !== 0x0821 ||
               !after.isCharacterDevice() || before.ino !== after.ino || before.rdev !== after.rdev ||
-              !(await inspectDevice(node))) {
+              !(await inspectDevice(node)) || await fs.realpath(sysfsDevice) !== sysfsPath) {
             throw new Error(UNSUPPORTED_DEVICE);
           }
+          // A hidraw number can be reassigned after unplug. Bind to the USB interface and serial instead.
+          linkEndpoint = createHash('sha256').update(JSON.stringify([dirname(sysfsPath), info.serialNumber ?? ''])).digest('hex');
         }
         signal?.throwIfAborted();
-        const transport = new UsbTransport(handle, signal, !windows);
+        const transport = new UsbTransport(handle, signal, !windows, `usb:${linkEndpoint}`);
         transport.onClosing = closed => {
           lease.closing = true;
           void closed.then(finish);
@@ -255,6 +273,10 @@ export class UsbTransport implements DspTransport {
 
   get usbOut8GainAuthorized(): boolean {
     return this.gainFirmwareConfirmed;
+  }
+
+  get usbMiniLinkAuthorized(): boolean {
+    return this.miniLinkFirmwareConfirmed && Boolean(this.usbLinkEndpoint);
   }
 
   async request(
@@ -290,7 +312,7 @@ export class UsbTransport implements DspTransport {
       throw new RangeError('Invalid DSP USB response timeout.');
     }
     const command = Buffer.from(payload);
-    validateRequest(command, this.miniConfirmed);
+    validateRequest(command, this.miniConfirmed, this.usbMiniLinkAuthorized);
     if (command[3] === 0x34 && !this.gainFirmwareConfirmed) {
       throw new Error(this.gainWritesSupported
         ? 'USB Out8 gain requires a confirmed FIR408 V0113P identity.'
@@ -323,6 +345,7 @@ export class UsbTransport implements DspTransport {
           if (command[3] === 0x10 || command[3] === 0x13) {
             this.gainFirmwareConfirmed = false;
             this.miniConfirmed = false;
+            this.miniLinkFirmwareConfirmed = false;
           }
           if (await this.handle.write([...out]) !== OUTPUT_SIZE) throw new Error('Incomplete DSP USB report write.');
           pending.writeComplete = true;
@@ -345,6 +368,7 @@ export class UsbTransport implements DspTransport {
             if (command[3] === 0x13) {
               const name = reply.subarray(4).toString('latin1').replace(/^ +|[\x00 ]+$/g, '');
               this.miniConfirmed = isMiniFirmware(name);
+              this.miniLinkFirmwareConfirmed = this.miniConfirmed && reply.subarray(4).equals(Buffer.from(name, 'ascii'));
             }
             if (verified) this.gainFirmwareConfirmed = this.gainWritesSupported;
             this.clearPending();
@@ -374,6 +398,7 @@ export class UsbTransport implements DspTransport {
     if (this.failure) return;
     this.failure = { cause };
     this.gainFirmwareConfirmed = false;
+    this.miniLinkFirmwareConfirmed = false;
     this.signal?.removeEventListener('abort', this.abort);
     this.clearPending()?.reject(cause);
     // Let the bounded native read finish before closing or reopening this device.

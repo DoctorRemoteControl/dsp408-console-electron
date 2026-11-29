@@ -7,16 +7,16 @@ it reads the stored parameter back from the DSP and shows the actual value.
 
 ## Firmware support
 
-| Firmware | Ethernet | USB HID reads on Linux and Windows x64 |
+| Firmware | Ethernet | USB HID on Linux and Windows x64 |
 | --- | --- | --- |
-| DSP408 V0104 | Live meters, settings reads and supported edits including test tone | Live meters and settings reads including test tone |
+| DSP408 V0104 | Live meters, settings reads and supported edits including channel link groups and test tone | Live meters and settings reads including test tone |
 | FIR408 V0113P | Live meters, channel link groups, settings reads and supported edits | Live meters, channel link groups and settings reads |
-| FIR408 V0115P | Live meters and read-only channel link groups | Live meters and read-only channel link groups |
-| DSP204 and DSP206 V0104 / V0104P | Live meters, channel link groups and checked gain, mute, delay, crossover, PEQ, routing matrix, input gate, output compressor, limiter and test tone edits | Live meters, crossover reads and channel link groups |
-| DSP408 V0104P | Live meters and read-only crossover, channel link groups, gate, compressor, limiter and test tone settings | Live meters and read-only crossover, channel link groups, gate, compressor, limiter and test tone settings |
-| `4x4MINI V010` and `4x4MINIPRO V010` | — | Live meters, channel settings, stored test tone and preset directory (read-only) |
+| FIR408 V0115P | Live meters and checked channel link edits | Live meters and read-only channel link groups |
+| DSP204 and DSP206 V0104 / V0104P | Live meters and checked channel link, gain, mute, delay, crossover, PEQ, routing matrix, input gate, output compressor, limiter and test tone edits | Live meters, crossover reads and channel link groups |
+| DSP408 V0104P | Live meters, checked channel link edits and read-only crossover, gate, compressor, limiter and test tone settings | Live meters and read-only crossover, channel link groups, gate, compressor, limiter and test tone settings |
+| `4x4MINI V010` and `4x4MINIPRO V010` | — | Live meters, checked channel link edits, and reads of channel settings, stored test tone and preset directory |
 
-The Linux USB write exception is FIR408 V0113P Out8 gain.
+Linux USB also supports FIR408 V0113P Out8 gain.
 
 DSP204 and DSP206 V0104 and V0104P also show live meters over
 Ethernet or USB HID. The DSP204 displays InA, InB and Out1–Out4. The DSP206
@@ -47,8 +47,8 @@ words before and after the write. The compact limiter has a fixed ratio.
 
 DSP408 V0104P shows high-pass and low-pass settings and link groups for
 InA–InD and Out1–Out8 in **Channel settings**. **Input gates**, **Output compressors** and
-**Limiters** read the stored dynamics settings on demand. On both Ethernet
-and USB HID, all DSP408 V0104P settings are read-only.
+**Limiters** read the stored dynamics settings on demand. Use Ethernet to
+change channel link groups.
 
 Open **Test tone** to read the global source and stored sine frequency, and
 use **Refresh** to read both values again. DSP408 V0104 and V0104P support
@@ -273,6 +273,23 @@ The **Channel settings** dialog shows delay and polarity on DSP408 V0104 and
 FIR408 V0113P. USB crossover reads cover every physical channel on the DSP204,
 DSP206 and DSP408 with V0104 or V0104P firmware, and the outputs on FIR408 V0113P.
 
+## Channel link edits
+
+In **Channel settings**, open **Change link group**. Select other independent
+channels from the same input or output bank to create a group. Select a
+member of an existing group to dissolve it. **Review change** reads the DSP
+and shows the members, the active preset slot and what the firmware copies.
+The lowest channel leads a new group. On FIR408 V0115P the leader also copies
+its stored FIR coefficients, and the result must fit within 4096 active taps
+across both banks. Dissolving a group retains the current settings of each
+member. Mini channel names and output routing stay local.
+
+**Apply** starts the checked write sequence. The app verifies both banks
+for each acknowledged row and reads the complete addressed configuration
+after completion. If a connection drops, reopen **Channel settings** on the
+same DSP and select **Resume saved change**. The app checks the saved intent,
+preset and configuration, then continues from the next outstanding row.
+
 ## Build and run the Linux application
 
 ```sh
@@ -303,7 +320,7 @@ from the extracted folder. Keep the executable and its accompanying folders toge
 Use **Ethernet** for direct network control. In **USB** mode, select **Refresh**
 after connecting a DSP, choose it, and select **Connect**. Windows USB
 displays live levels and reads the settings shown in the
-[firmware table](#firmware-support). Windows USB settings are read-only.
+[firmware table](#firmware-support). Link groups can be edited on Mini and Mini Pro.
 
 To also build the unsigned installer, install NSIS 3.10 with the x64 stubs
 and run `npm run package:windows -- --installer`. The setup installs for the

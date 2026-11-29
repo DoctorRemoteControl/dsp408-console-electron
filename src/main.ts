@@ -8,7 +8,7 @@ import { DesktopController } from './controller.js';
 import { exportFirCoefficients } from './fir-export.js';
 import { listUsbDevices } from './usb-transport.js';
 import type {
-  CompressorValues, ConnectionTarget, CrossoverPass, FirGeneratorValues, FirMode, GateValues, LimiterValues, PeqValues, TestToneSource,
+  ChannelLinkEditPlan, ChannelLinkOperation, CompressorValues, ConnectionTarget, CrossoverPass, FirGeneratorValues, FirMode, GateValues, LimiterValues, PeqValues, TestToneSource,
 } from './types.js';
 
 const appData = app.getPath('appData');
@@ -47,9 +47,9 @@ function registerHandlers(): void {
     requireAppWindow(event);
     return listUsbDevices();
   });
-  ipcMain.handle('dsp:connect', (event, target: ConnectionTarget) => {
+  ipcMain.handle('dsp:connect', (event, target: ConnectionTarget, savedLinkPlans?: readonly ChannelLinkEditPlan[]) => {
     requireAppWindow(event);
-    return controller.connect(target);
+    return controller.connect(target, savedLinkPlans);
   });
   ipcMain.handle('dsp:disconnect', event => {
     requireAppWindow(event);
@@ -177,6 +177,14 @@ function registerHandlers(): void {
   ipcMain.handle('dsp:peq-write', (event, index: number, band: number, values: PeqValues, revision: string) => {
     requireAppWindow(event);
     return controller.setPeq(index, band, values, revision);
+  });
+  ipcMain.handle('dsp:link-plan', (event, operation: ChannelLinkOperation, channels: readonly number[]) => {
+    requireAppWindow(event);
+    return controller.planChannelLinkEdit(operation, channels);
+  });
+  ipcMain.handle('dsp:link-apply', (event, plan: ChannelLinkEditPlan, resume: boolean) => {
+    requireAppWindow(event);
+    return controller.applyChannelLinkEdit(plan, resume);
   });
   ipcMain.handle('dsp:crossover', (event, index: number, pass: CrossoverPass, frequencyHz: number, mode: string, revision: string) => {
     requireAppWindow(event);

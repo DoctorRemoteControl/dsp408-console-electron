@@ -1518,3 +1518,23 @@ meter[data-band="clip"]::-webkit-meter-optimum-value {
 #preset-dialog .preset-confirmation[hidden] { display: none; }
 .settings-table caption { text-align: left; font-weight: 600; margin-block-end: .25rem; }
 #mini-channel-details td { white-space: pre-wrap; }
+
+
+.link-editor {
+  margin-block: 0.75rem;
+}
+
+.link-editor summary {
+  cursor: pointer;
+}
+
+#link-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  margin-block: 0.5rem;
+}
+
+#link-choices:empty {
+  display: none;
+}

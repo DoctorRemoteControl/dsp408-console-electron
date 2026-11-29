@@ -41,6 +41,8 @@ export interface UsbDevice {
 
 export interface DspTransport {
   readonly usbOut8GainAuthorized?: boolean;
+  readonly usbMiniLinkAuthorized?: boolean;
+  readonly usbLinkEndpoint?: string;
   request(payload: Uint8Array, accepts: (reply: Buffer) => boolean, timeoutMs?: number): Promise<Buffer>;
   optionalStartupRead(payload: Uint8Array, accepts: (reply: Buffer) => boolean, timeoutMs: number): Promise<void>;
   waitForReady(timeoutMs?: number): Promise<void>;
@@ -187,6 +189,21 @@ export interface FirGeneratorEditResult {
 
 export type FirExportResult = { status: 'saved'; fileName: string } | { status: 'cancelled' };
 
+export type ChannelLinkOperation = 'create' | 'dissolve';
+
+export interface ChannelLinkEditPlan {
+  readonly operation: ChannelLinkOperation;
+  readonly channels: readonly number[];
+  readonly members: readonly number[];
+  readonly firmware: Firmware;
+  readonly endpoint: string;
+  readonly activeSlot: number;
+  readonly beforeMasks: readonly number[];
+  readonly configHash: string;
+  readonly recoverySignature: string;
+  readonly firTaps: number | null;
+}
+
 export interface ChannelLinkGroup {
   readonly owner: number;
   readonly members: readonly number[];
@@ -261,13 +278,15 @@ export interface Snapshot {
   miniInput?: MiniInputFlags;
   message: string | null;
   awaitingFreshMeters: boolean;
+  linkEditEndpoint?: string;
+  linkRecoveryAvailable?: boolean;
 }
 
 export interface DesktopApi {
   miniSimulation(firmware: MiniFirmware, request: MiniSimulationAction): Promise<ReturnType<MiniPresetSimulation['read']>>;
   getSnapshot(): Promise<Snapshot>;
   listUsbDevices(): Promise<readonly UsbDevice[]>;
-  connect(target: ConnectionTarget): Promise<Snapshot>;
+  connect(target: ConnectionTarget, savedLinkPlans?: readonly ChannelLinkEditPlan[]): Promise<Snapshot>;
   disconnect(): Promise<Snapshot>;
   setChannelName(index: number, name: string, expectedRevision: string): Promise<ChannelNameEditResult>;
   setFirMode(index: number, mode: FirMode, expectedMode: FirMode): Promise<FirModeEditResult>;
@@ -296,5 +315,7 @@ export interface DesktopApi {
   setMatrixGain(output: number, input: number, db: number, expectedRevision: string): Promise<MatrixEditResult>;
   getPeq(channel: number): Promise<(PeqBand | null)[]>;
   setPeq(channel: number, band: number, values: PeqValues, expectedRevision: string): Promise<PeqEditResult>;
+  planChannelLinkEdit(operation: ChannelLinkOperation, channels: readonly number[]): Promise<ChannelLinkEditPlan>;
+  applyChannelLinkEdit(plan: ChannelLinkEditPlan, resume: boolean): Promise<Snapshot>;
   setCrossover(channel: number, pass: CrossoverPass, frequencyHz: number, mode: string, revision: string): Promise<CrossoverEditResult>;
 }

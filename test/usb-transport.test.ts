@@ -106,6 +106,7 @@ function mockValidInterface(t: TestContext) {
     encoding ? 'HID_ID=0003:00000168:00000821\n' : descriptor);
   t.mock.method(fs, 'access', async () => {});
   t.mock.method(fs, 'lstat', async () => ({ isCharacterDevice: () => true, ino: 17, rdev: 23 }));
+  t.mock.method(fs, 'realpath', async () => '/sys/devices/usb1/1-4/1-4:1.0/0003:0168:0821.0001');
   return { path, getDeviceInfo: async () => ({ path, vendorId: 0x0168, productId: 0x0821 }) };
 }
 

@@ -10,6 +10,7 @@
   <script src="./i18n.js" defer></script>
   <script src="./mini-settings.js" defer></script>
   <script src="./channel-settings.js" defer></script>
+  <script src="./channel-link-edit.js" defer></script>
   <script src="./peq.js" defer></script>
   <script src="./matrix.js" defer></script>
   <script src="./presets.js" defer></script>
@@ -609,6 +610,30 @@
       </table>
     </details>
     <p id="settings-link-group" class="settings-readback" role="status" hidden></p>
+    <details id="link-editor" class="settings-form link-editor" hidden>
+      <summary data-i18n="linkEdit">Change link group</summary>
+      <form id="link-selection">
+        <fieldset>
+          <legend id="link-operation"></legend>
+          <div id="link-choices"></div>
+          <button type="submit" class="apply" data-i18n="linkReview">Review change</button>
+        </fieldset>
+      </form>
+      <div id="link-review" hidden>
+        <p id="link-summary"></p>
+        <p id="link-impact"></p>
+        <p id="link-preset"></p>
+        <p id="link-fir-taps" hidden></p>
+        <p id="link-saved" data-i18n="linkSaved" hidden></p>
+        <div class="settings-controls">
+          <button id="link-apply" type="button" class="apply" data-i18n="apply">Apply</button>
+          <button id="link-cancel" type="button" data-i18n="cancel">Cancel</button>
+          <button id="link-resume" type="button" class="apply" data-i18n="linkResume" hidden>Resume saved change</button>
+          <button id="link-forget" type="button" data-i18n="linkForget" hidden>Discard saved plan</button>
+        </div>
+      </div>
+      <p id="link-storage-error" class="settings-readback" role="status" data-i18n="linkStorageError" hidden></p>
+    </details>
     <form id="settings-fir-mode-form" class="settings-form" hidden>
       <fieldset>
         <legend id="settings-fir-mode-title" data-i18n="firModeTitle">Output filter path</legend>

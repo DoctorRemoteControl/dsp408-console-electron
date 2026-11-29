@@ -382,7 +382,8 @@ function render() {
   if (!usbCapability.hidden) {
     const compactLan = snapshot.transport === "tcp" && compactClassicFirmwares.has(snapshot.firmware)
       && snapshot.channels.some(channel => channel.crossover);
-    const key = miniMeter() ? "miniSettingsReadOnly" : classicSettingsReadOnly() ? "meterReadOnlySettings" : compactScalarControls() ? "meterCompactControls"
+    const key = snapshot.linkEditEndpoint && (miniMeter() || classicSettingsReadOnly() || firLinkSettingsReadOnly())
+      ? "linkSettingsScope" : miniMeter() ? "miniSettingsReadOnly" : classicSettingsReadOnly() ? "meterReadOnlySettings" : compactScalarControls() ? "meterCompactControls"
       : compactLan ? "meterCrossover" : firLinkSettingsReadOnly() ? "settingsReadOnly"
       : meterOnly() ? "meterOnly" : snapshotChannel(11)?.gainWritable ? "usbFirGainOnly" : "usbReadOnly";
     setText(usbCapability, translate(key));
@@ -390,6 +391,7 @@ function render() {
   const writeReady = canWrite();
   const showMeters = !(activeCommand?.kind === "preset" && activeCommand.action === "store");
   renderChannelSettings(status, writeReady);
+  renderLinkEditor();
   renderPeq(status);
   renderMatrix(status);
   renderLimiters(status);
@@ -427,7 +429,7 @@ function returnsSettingReadback(command) {
 
 function isWriteCommand(command) {
   return command?.field !== undefined || command?.kind === "testTone" && command.action === "write" ||
-    returnsSettingReadback(command);
+    returnsSettingReadback(command) || command?.kind === "linkApply";
 }
 
 function mayPoll() {
@@ -500,6 +502,11 @@ async function runCommand(command, request, confirm) {
     const result = await request();
     if (activeCommand !== command) return;
 
+    if (command.kind === "linkReview") {
+      confirm(result);
+      return;
+    }
+
     if (command.kind === "firExport") {
       if (supportsFirExport()) feedback = confirm(result);
       return;
@@ -528,11 +535,11 @@ async function runCommand(command, request, confirm) {
     if (returnsSettingReadback(command) && snapshot.phase !== "connected") return;
     if (command.kind === "firExport" && !supportsFirExport()) return;
 
-    if (command.kind === "testTone") {
+    if (command.kind === "testTone" || command.kind === "linkApply") {
       const latest = await api.getSnapshot().catch(() => null);
       if (activeCommand !== command) return;
       if (latest) updateSnapshot(latest);
-      else snapshot = { ...snapshot, testTone: null };
+      else if (command.kind === "testTone") snapshot = { ...snapshot, testTone: null };
     }
 
     rescanUsb ||= command.kind === "connect";
@@ -600,7 +607,7 @@ function connect(event) {
     ? { transport, devicePath: usbDevicePath }
     : { transport, host: hostField.value.trim(), port: portField.valueAsNumber };
   const command = { kind: "connect", label: "connectPending", failure: "connectFailed" };
-  void runCommand(command, () => api.connect(target), (latest) => {
+  void runCommand(command, () => api.connect(target, savedLinkPlansForConnect()), (latest) => {
     if (latest.phase !== "connected" || !latest.firmware) {
       throw new Error(latest.message ?? "The firmware could not be verified.");
     }
@@ -612,7 +619,7 @@ function connect(event) {
 function disconnect() {
   if (disconnectButton.disabled) return;
 
-  const editingChannel = isWriteCommand(activeCommand) ? activeCommand.variables.channel : null;
+  const editingChannel = isWriteCommand(activeCommand) ? activeCommand.variables?.channel : null;
   const command = { kind: "disconnect", label: "disconnectPending", failure: "disconnectFailed" };
   void runCommand(command, () => api.disconnect(), (latest) => {
     if (latest.phase !== "disconnected") throw new Error(latest.message ?? "Disconnection could not be verified.");
