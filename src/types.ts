@@ -41,7 +41,7 @@ export interface UsbDevice {
 
 export interface DspTransport {
   readonly usbProcessingWritable?: boolean;
-  readonly usbOut8GainAuthorized?: boolean;
+  readonly usbGainWritable?: boolean;
   readonly usbMiniLinkAuthorized?: boolean;
   readonly usbLinkEndpoint?: string;
   request(payload: Uint8Array, accepts: (reply: Buffer) => boolean, timeoutMs?: number): Promise<Buffer>;

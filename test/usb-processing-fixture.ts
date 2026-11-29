@@ -26,8 +26,18 @@ export function usbProcessingPeer(firmware: 'FIR408 V0113P' | 'DSP408 V0104') {
           assert.equal(report.length, 65);
           assert.equal(report[0], 0);
           assert.ok(report.subarray(9 + report[5]).every(byte => byte === 0));
-          let frame = fixture.respond(packet);
           const [command, channel] = packet.subarray(3);
+          let frame;
+          if (fir && command === 0x34) {
+            fixture.requests.push(packet);
+            assert.equal(packet.length, 7);
+            const address = links[channel] - 6;
+            image.writeUInt16LE(packet.readUInt16LE(5), address);
+            peer.changeAfterWrite();
+            frame = encodeFrame(Buffer.from([1, 0, 1, 1]));
+          } else {
+            frame = fixture.respond(packet);
+          }
           if (command === 0x27) {
             const block = image.subarray(channel * 50, channel * 50 + 50);
             frame = encodeFrame(Buffer.concat([Buffer.from([1, 0, 2 + block.length, 0x24, channel]), block]));

@@ -37,3 +37,52 @@ for (const firmware of ['FIR408 V0113P', 'DSP408 V0104'] as const) {
     assert.equal(controller.getSnapshot().phase, 'error');
   });
 }
+
+test('FIR408 HID gain verifies each independent input and output against its addressed record and link bank', async t => {
+  const peer = usbProcessingPeer('FIR408 V0113P');
+  const controller = new DesktopController(async () => peer.open());
+  t.after(() => controller.disconnect());
+  const ready = await controller.connect({ transport: 'usb', devicePath: '/dev/hidraw9' });
+  assert.ok(ready.channels.length === 12 && ready.channels.every(channel => channel.gainWritable && !channel.muteWritable));
+  // Absolute gain offsets from the FIR408 V0113P USB configuration. The two
+  // gain ranges encode the steps below -20 dB differently from those above it.
+  const addresses = [146, 284, 422, 560, 668, 776, 884, 992, 1100, 1208, 1316, 1424];
+  for (const [index, address] of addresses.entries()) {
+    const gain = index < 4 ? -50 + index : -12 + index / 2;
+    const start = peer.requests.length;
+    const snapshot = await controller.setGain(index, gain);
+    assert.equal(snapshot.channels[index].gainDb, gain);
+    const packets = peer.requests.slice(start).filter(p => p[3] !== 0x40);
+    const block = Math.floor(address / 50);
+    const bank = index < 4 ? peer.links.slice(0, 4) : peer.links.slice(4);
+    const linkReads = [...new Set(bank.map(link => Math.floor(link / 50)))].map(b => [0x27, b]);
+    const raw = index < 4 ? 2 * (gain + 60) : gain * 10 + 280;
+    assert.deepEqual(packets.map(p => [...p.subarray(3)]), [
+      [0x27, block], ...linkReads, [0x34, index, raw & 255, raw >>> 8], [0x27, block], ...linkReads
+    ]);
+    assert.equal(peer.image.readUInt16LE(address), raw);
+  }
+  const writes = () => peer.requests.filter(p => p[3] === 0x34).length;
+  const first = controller.setGain(0, -40);
+  const competing = controller.setGain(0, -41);
+  await first;
+  await assert.rejects(competing, /changed/i);
+  assert.equal(writes(), 13);
+  const gain = controller.getSnapshot().channels[0].gainDb!;
+  peer.image.writeUInt16LE(10, addresses[0]);
+  await assert.rejects(controller.setGain(0, -22, gain), /changed/i);
+  assert.equal(controller.getSnapshot().channels[0].gainDb, -55);
+  peer.image.writeUInt16LE(12, addresses[0]);
+  await assert.rejects(controller.setGain(0, -20), /changed/i);
+  peer.image.writeUInt16LE(3, peer.links[0]);
+  peer.image.writeUInt16LE(0, peer.links[1]);
+  await assert.rejects(controller.setGain(0, -20), /link/i);
+  await assert.rejects(controller.setMute(2, true), /read-only/i);
+  assert.equal(writes(), 13);
+  peer.image.writeUInt16LE(1, peer.links[0]);
+  peer.image.writeUInt16LE(2, peer.links[1]);
+  peer.changeAfterWrite = () => peer.image.writeUInt16LE(0, peer.links[0]);
+  await assert.rejects(controller.setGain(0, -20), /read back|link|verif/i);
+  assert.equal(writes(), 14);
+  assert.equal(controller.getSnapshot().phase, 'error');
+});

@@ -96,7 +96,6 @@ type TestToneWriteSession = LanSession & { firmware: Exclude<TestToneFirmware, t
 
 type UsbOpener = (path: string, signal: AbortSignal) => Promise<DspTransport>;
 
-const USB_WRITE_SCOPE = 'For gain and mute, USB supports only Out8 gain on FIR408 V0113P.';
 const CHANGE_MISMATCH = 'The readback differs. The display shows the value returned by the DSP.';
 
 function emptyChannel(name: string, index: number): ChannelState {
@@ -135,7 +134,7 @@ function validateTarget(target: ConnectionTarget): ConnectionTarget {
 
 function permitsWrite(session: ReadySession, index: number, parameter: 'gain' | 'mute'): boolean {
   return session.kind === 'tcp' ||
-    (session.transport.usbOut8GainAuthorized === true && index === 11 && parameter === 'gain');
+    (parameter === 'gain' && session.transport.usbGainWritable === true && session.linkGroups?.[index]?.members.length === 1);
 }
 
 function permitsDynamicsWrite(session: ReadySession, index: number): boolean {
@@ -701,7 +700,7 @@ export class DesktopController {
       if (before.toString('hex') !== expectedRevision) return { status: 'stale', limiter: observed };
       if (!observed?.writable) throw new Error('The stored output limiter is unavailable or read-only.');
 
-      const actual = await this.writeProcessingAndReadBack(session, index, payload, readCurrent);
+      const actual = await this.writeWithUsbLinkCheck(session, index, payload, readCurrent);
       return {
         status: actual.equals(target) ? 'verified' : 'mismatch',
         limiter: decodeLimiterRecord(session.firmware, index, actual, true),
@@ -742,7 +741,7 @@ export class DesktopController {
       if (before.toString('hex') !== expectedRevision) return { status: 'stale', gate: observed };
       if (!observed) throw new Error('The stored input gate is unavailable.');
 
-      const actual = await this.writeProcessingAndReadBack(session, index, payload, readCurrent);
+      const actual = await this.writeWithUsbLinkCheck(session, index, payload, readCurrent);
       return {
         status: actual.equals(target) ? 'verified' : 'mismatch',
         gate: decodeGateRecord(index, actual, true),
@@ -790,7 +789,7 @@ export class DesktopController {
       if (!observed?.writable) throw new Error('The stored compressor is unavailable or read-only.');
 
       const { payload, expected } = compressorWrite(index, before, target, frequencyHz === observed.frequencyHz);
-      const actual = await this.writeProcessingAndReadBack(session, index, payload, readCurrent);
+      const actual = await this.writeWithUsbLinkCheck(session, index, payload, readCurrent);
       return {
         status: actual.equals(expected) ? 'verified' : 'mismatch',
         compressor: decodeCompressorRecord(session.firmware, index, actual, true),
@@ -875,7 +874,7 @@ export class DesktopController {
         }
         return { status: 'verified', band: decodePeqRecord(band, actual.record) };
       }
-      const actual = await this.writeProcessingAndReadBack(session, index, change.payload, readCurrent);
+      const actual = await this.writeWithUsbLinkCheck(session, index, change.payload, readCurrent);
       return { status: actual.record.equals(change.expected) ? 'verified' : 'mismatch', band: decodePeqRecord(band, actual.record) };
     });
   }
@@ -1203,16 +1202,21 @@ export class DesktopController {
   private async apply(session: ReadySession, index: number, parameter: 'gain' | 'mute',
     payload: Buffer, expected: number | boolean, baseline?: number | boolean): Promise<Snapshot> {
     if (!permitsWrite(session, index, parameter)) {
-      throw new Error(session.transport.usbOut8GainAuthorized ? USB_WRITE_SCOPE : 'DSP settings are read-only over USB.');
+      if (parameter === 'gain' && session.transport.usbGainWritable) throw new Error('Linked channels or invalid link settings prevent gain edits.');
+      throw new Error('This setting is read-only over USB.');
     }
     const block = parameterBlock(session.firmware, index, parameter);
+    // Native IPC callers can omit the displayed value. Preserve the current
+    // snapshot before queueing so simultaneous USB edits cannot share a revision.
+    const reviewed = baseline ?? (session.kind === 'usb' ? this.state.channels[index].gainDb : undefined);
     return this.enqueue(session, async () => {
-      if (baseline !== undefined) {
-        const data = await this.readBlock(session.transport, session.firmware, block);
+      if (reviewed !== undefined) {
+        const read = () => this.readBlock(session.transport, session.firmware, block);
+        const data = session.kind === 'usb' ? await this.readStoredConfiguration(session, 'channel gain', read) : await read();
         this.assertActive(session);
         session.blocks.set(block, data);
         const actual = decodeChannelSettings(session.firmware, index, session.blocks);
-        if ((parameter === 'gain' ? actual.gainDb : actual.muted) !== baseline) {
+        if ((parameter === 'gain' ? actual.gainDb : actual.muted) !== reviewed) {
           this.updateSnapshot(session, STALE_SCALAR);
           throw new Error(STALE_SCALAR);
         }
@@ -1221,7 +1225,7 @@ export class DesktopController {
       if ((parameter === 'gain' ? channel.gainDb : channel.muted) === null) {
         throw new Error('No reliable starting value is available for this channel.');
       }
-      const readback = await this.writeAndReadBack(session, payload,
+      const readback = await this.writeWithUsbLinkCheck(session, index, payload,
         () => this.readBlock(session.transport, session.firmware, block));
       session.blocks.set(block, readback);
       const values = decodeChannelSettings(session.firmware, index, session.blocks);
@@ -1414,7 +1418,7 @@ export class DesktopController {
 
   private async readStoredConfiguration<T>(
     session: ReadySession,
-    parameter: 'PEQ' | 'channel links' | 'routing matrix' | 'preset directory' | 'output limiters' | 'input gates' | 'compressors'
+    parameter: 'PEQ' | 'channel gain' | 'channel links' | 'routing matrix' | 'preset directory' | 'output limiters' | 'input gates' | 'compressors'
       | 'channel name' | 'FIR/IIR mode' | 'FIR generator settings' | 'FIR coefficients' | 'test tone' | 'Mini settings',
     read: () => Promise<T>,
   ): Promise<T> {
@@ -1429,7 +1433,7 @@ export class DesktopController {
     }
   }
 
-  private async writeProcessingAndReadBack<T>(session: ReadySession, index: number, payload: Buffer, read: () => Promise<T>): Promise<T> {
+  private async writeWithUsbLinkCheck<T>(session: ReadySession, index: number, payload: Buffer, read: () => Promise<T>): Promise<T> {
     if (session.kind !== 'usb') return this.writeAndReadBack(session, payload, read);
     const addresses = channelLinkAddresses(session.firmware, index);
     const blocks = [...new Set(addresses.map(address => Math.floor(address / BLOCK_SIZE)))];

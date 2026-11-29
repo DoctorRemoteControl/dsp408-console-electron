@@ -12,11 +12,16 @@ function simulatedUsb(
   firmware: Firmware,
   behavior: Parameters<typeof simulatedResponses>[1] = 'normal',
   devicePath = '/dev/hidraw9',
-  gainWritesSupported = true,
+  writesSupported = true,
   configuration: ReadonlyMap<number, number> = new Map(),
   meterPayload?: Buffer,
 ) {
   const fixture = simulatedResponses(firmware, behavior);
+  const independent = new Map<number, number>();
+  if (firmware === 'FIR408 V0113P') {
+    [152, 290, 428, 566, 674, 782, 890, 998, 1106, 1214, 1322, 1430]
+      .forEach((address, i) => independent.set(address, 1 << (i < 4 ? i : i - 4)));
+  }
   const reports: Buffer[] = [];
   let closed = false;
   const handle: UsbHidHandle = {
@@ -31,7 +36,8 @@ function simulatedUsb(
       if (reply && request[3] === 0x27) {
         const payload = Buffer.from(reply.subarray(2, -3));
         for (let offset = 0; offset < payload.length - 5; offset++) {
-          const value = configuration.get(request[4] * 50 + offset);
+          const address = request[4] * 50 + offset;
+          const value = configuration.get(address) ?? independent.get(address);
           if (value !== undefined) payload[offset + 5] = value;
         }
         reply = encodeFrame(payload);
@@ -53,7 +59,7 @@ function simulatedUsb(
   };
   const controller = new DesktopController(async (path) => {
     assert.equal(path, devicePath);
-    return new UsbTransport(handle, undefined, gainWritesSupported);
+    return new UsbTransport(handle, undefined, writesSupported);
   });
   return { controller, requests: fixture.requests };
 }
@@ -70,7 +76,7 @@ for (const firmware of ['DSP408 V0104', 'FIR408 V0113P'] as const) {
     if (!fir) store(1300, Buffer.from([0, 255]));
     const linkAddresses = fir ? [152, 290, 428, 566, 674, 782, 890, 998, 1106, 1214, 1322, 1430]
       : [154, 294, 434, 574, 678, 782, 886, 990, 1094, 1198, 1302, 1406];
-    const linkWords = [9, 2, 4, 0, 1, 130, 4, 8, 16, 32, 64, 0];
+    const linkWords = [9, 2, 4, 0, 1, 66, 4, 8, 16, 32, 0, 128];
     linkAddresses.forEach((address, index) => store(address, Buffer.from([linkWords[index], 0])));
     const row = fir ? 11 : 5;
     const pair = fir ? 'aa002c010a142401' : 'aa002c010a14';
@@ -100,8 +106,8 @@ for (const firmware of ['DSP408 V0104', 'FIR408 V0113P'] as const) {
     assert.deepEqual(snapshot.channels[0].linkGroup, { owner: 0, members: [0, 3] });
     assert.deepEqual(snapshot.channels[3].linkGroup, { owner: 0, members: [0, 3] });
     assert.deepEqual(snapshot.channels[4].linkGroup, { owner: 4, members: [4] });
-    assert.deepEqual(snapshot.channels[5].linkGroup, { owner: 5, members: [5, 11] });
-    assert.deepEqual(snapshot.channels[11].linkGroup, { owner: 5, members: [5, 11] });
+    assert.deepEqual(snapshot.channels[5].linkGroup, { owner: 5, members: [5, 10] });
+    assert.deepEqual(snapshot.channels[10].linkGroup, { owner: 5, members: [5, 10] });
     assert.equal(snapshot.channels[0].delayMs, 6 / 96);
     assert.equal(snapshot.channels[0].polarityInverted, true);
     if (!fir) assert.equal(snapshot.channels[10].delayMs, 680);
@@ -114,15 +120,14 @@ for (const firmware of ['DSP408 V0104', 'FIR408 V0113P'] as const) {
     assert.deepEqual(snapshot.channels[row].crossover?.hp, { frequencyHz: 1000, mode: 'lr24', writable: false });
     assert.equal(snapshot.channels[row].crossover?.lp.mode, 'lr48');
     assert.deepEqual(snapshot.channels.filter(channel => channel.gainWritable).map(channel => channel.name),
-      firmware === 'FIR408 V0113P' ? ['Out8'] : []);
+      fir ? ['InB', 'InC', 'Out1', 'Out3', 'Out4', 'Out5', 'Out6', 'Out8'] : []);
     assert.deepEqual(requests.slice(0, 3).map(request => request[3]), [0x10, 0x13, 0x2c]);
     assert.ok(requests.slice(3).every(request => request[3] === 0x27 || request[3] === 0x40));
     assert.deepEqual(requests.filter(request => request[3] === 0x27).map(request => request[4]),
       fir ? [2, 3, 5, 8, 11, 13, 14, 15, 16, 17, 18, 19, 20, 22, 24, 26, 27, 28]
         : [2, 3, 5, 8, 11, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28]);
-    const writeScope = firmware === 'FIR408 V0113P' ? /only Out8 gain/ : /read-only/;
-    await assert.rejects(controller.setGain(0, -5), writeScope);
-    await assert.rejects(controller.setMute(11, true), writeScope);
+    await assert.rejects(controller.setGain(0, -5), fir ? /link settings/ : /read-only/);
+    await assert.rejects(controller.setMute(11, true), /read-only/);
     await assert.rejects(controller.setDelay(11, 1), /LAN connection/);
     await assert.rejects(controller.setPolarity(11, true), /LAN connection/);
     await assert.rejects(controller.setCrossover(11, 'hp', 80, 'lr24', '0000000000000000'), /LAN connection/);
@@ -366,7 +371,7 @@ test('an unverified padded FIR408 identity permits USB reads without advertising
   assert.equal(controller.getSnapshot().phase, 'connected');
 });
 
-test('Windows USB selectors allow firmware, channel and meter reads with writes disabled', async t => {
+test('an explicitly read-only USB connection using a Windows selector permits firmware, channel and meter reads', async t => {
   const devicePath = 'hid:' + 'a'.repeat(64);
   const { controller, requests } = simulatedUsb('FIR408 V0113P', 'normal', devicePath, false);
   t.after(() => controller.disconnect());

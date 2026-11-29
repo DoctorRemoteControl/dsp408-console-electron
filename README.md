@@ -42,7 +42,7 @@ offline, disconnect and choose **Simulator** in **Device connection**.
 | Firmware | Ethernet | Linux USB HID | Windows x64 USB HID |
 | --- | --- | --- | --- |
 | DSP408 V0104 | Live meters, settings and preset reads, supported settings edits, channel link edits and preset recall/store | Live meters, checked EQ, input gate, output compressor and limiter edits, plus crossover, link and test-tone readback | Same USB controls as Linux |
-| FIR408 V0113P | Live meters, read-only channel links, supported settings edits and preset recall/store | Live meters, checked EQ, input gate, input compressor, output limiter and Out8 gain edits, plus channel link and output crossover readback | Same EQ and dynamics edits and settings reads |
+| FIR408 V0113P | Live meters, read-only channel links, supported settings edits and preset recall/store | Live meters, checked channel gain, EQ, input gate, input compressor and output limiter edits, plus channel link and output crossover readback | Same USB controls as Linux |
 | FIR408 V0115P | Live meters and channel link edits | Live meters and read-only channel links | Same reads as Linux |
 | DSP204 and DSP206 V0104 / V0104P | Live meters and channel link, gain, mute, delay, crossover, PEQ, routing, dynamics and test tone edits | Live meters and read-only crossovers and channel links | Same reads as Linux |
 | DSP408 V0104P | Live meters, channel link edits and read-only crossovers, dynamics and test tone | Live meters and read-only crossovers, channel links, dynamics and test tone | Same reads as Linux |
@@ -290,10 +290,15 @@ within the additional 1.2-second grace period is discarded after validation.
 A fresh request then supplies the visible levels. The connection closes
 if either response fails. Startup and USB retain their normal meter deadline.
 
-## EQ and dynamics over direct USB
+## Gain, EQ and dynamics over direct USB
 
-Select **USB** in **Device connection**, connect, then open **Channel** and
-select the input or output to edit. **Open EQ editor** opens the band controls.
+Select **USB** in **Device connection** and connect. On FIR408 V0113P, open the
+channel strip in **Overview**, set **Target gain** and select **Apply**. The
+four inputs and eight outputs each have their own gain control when independent.
+The strip shows the confirmed gain from the DSP. A read-only strip displays
+a read-only message in its expanded controls.
+
+For EQ and dynamics, open **Channel** and select the input or output to edit. **Open EQ editor** opens the band controls.
 The **Gate**, **Compressor** and **Limiter** buttons take you to that channel’s
 controls. Edit a value and select **Apply**. On DSP408 V0104 the compressor
 belongs to each output. On FIR408 V0113P it belongs to each input. Both have
@@ -309,9 +314,9 @@ DSP206 and other firmware versions, see the profile table above.
 ## Linux USB
 
 DSP408 V0104 and FIR408 V0113P expose live meters and channel settings
-over USB. On Linux, **Out8 gain on FIR408 V0113P** is editable after the app
-confirms the exact USB firmware identity. The app checks the acknowledgment
-and reads the value back.
+over USB. On FIR408 V0113P, the app confirms the exact firmware identity,
+checks the addressed channel gain and link bank, then verifies the gain and
+the link bank after the DSP acknowledges the edit.
 
 The user running the application needs read and write access to the DSP's
 `/dev/hidrawN` node. A local administrator can grant temporary access to the
@@ -428,8 +433,10 @@ The USB processing window sends edits from the shared controls through real IPC
 and the native controller into simulated 64-byte HID reports. The original
 DSP408 V0104 firmware dispatcher also acknowledged the four tested commands
 and returned the changed EQ band, gate, compressor and limiter records in
-addressed configuration blocks. HID processing writes on physical DSP408
-V0104 and FIR408 V0113P units remain untested.
+addressed configuration blocks. The FIR408 HID emulator also checks gain writes to all 12 channels, stale
+settings and links changed during the edit. Physical gain verification is
+available for Out8 on Linux. The other FIR408 gain targets, processing edits
+on both models, and Windows hardware remain unverified on physical DSPs.
 
 The tests cover reference frames, firmware-specific decoding, simulated
 sessions over TCP and USB HID, and FIR coefficient export. Gain and mute

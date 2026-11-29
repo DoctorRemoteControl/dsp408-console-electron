@@ -13,7 +13,7 @@ if (process.versions.electron) {
   hid.listUsbDevices = async () => devices.map(({ name, path, accessible }) => ({ name, path, accessible }));
   hid.UsbTransport.connect = async path => devices.find(device => device.path === path).peer.open();
   global.getFixtureWrites = name => devices.find(device => device.name === name).peer.requests
-    .filter(packet => [0x30, 0x33, 0x3e, 0x3f].includes(packet[3])).map(packet => packet.subarray(3).toString("hex"));
+    .filter(packet => [0x30, 0x33, 0x34, 0x3e, 0x3f].includes(packet[3])).map(packet => packet.subarray(3).toString("hex"));
   app.setAppPath(root);
   require("../dist/src/main.js");
 } else {
@@ -49,6 +49,19 @@ async function exercise() {
       await form.getByLabel("Connection type").selectOption("usb");
       await form.getByLabel("Device", { exact: true }).selectOption({ label: name });
       await page.locator("#host-connect").click();
+      const input = page.locator('.channel[data-channel="InA"]');
+      await input.locator(".strip-disclosure").click();
+      if (i === 0) {
+        const slider = input.getByRole("slider", { name: "Target gain for InA" });
+        await slider.fill("-12");
+        await input.getByRole("button", { name: "Apply gain to InA" }).click();
+        await input.getByText(/Gain confirmed/).waitFor();
+        assert.equal(await slider.inputValue(), "-12");
+        assert.match(await input.locator(".gain-now").textContent(), /[−-]12/);
+      } else {
+        await input.getByText("Gain is read-only on this channel").waitFor();
+        assert.equal(await input.locator(".gain-form").isVisible(), false);
+      }
       await page.locator("#nav-channel").click();
       await channel.selectOption("Out8");
       await editDynamics("Limiter", "limiter", "Knee (dB)", "3");
@@ -64,6 +77,7 @@ async function exercise() {
       await channel.selectOption("InD");
       await editDynamics("Gate", "gate", "Attack (ms)", "101");
       assert.deepEqual(await app.evaluate((_electron, id) => global.getFixtureWrites(id), name), [
+        ...(i === 0 ? ["3400a000"] : []),
         i === 0 ? "3f0b0f00090063000300b400" : "3f0b090063000300b400", "330b088c00aa00150000",
         i === 0 ? "30030f00090063000400a800aa00a609" : "300b0f00090063000400a800", "3e03640009000900b400"
       ]);
@@ -71,7 +85,7 @@ async function exercise() {
       await page.locator("#host-disconnect").click();
     }
     assert.deepEqual(errors, []);
-    console.log("Both USB fixture windows confirmed EQ, gate, limiter and compressor changes in addressed readback.");
+    console.log("Overview gain for FIR408 InA and read-only DSP408 gain passed; both HID fixtures confirmed EQ and dynamics edits.");
   } finally {
     await app?.close();
     await rm(profile, { recursive: true, force: true });

@@ -316,7 +316,7 @@ test('USB blocks unverified writes before sending and clears the gain gate on a 
     requestCommand(0x41, [11, 3, 0x18, 1]),
     requestCommand(0x4b, [4, 3, 0, 0xaa, 0, 0xaa, 0, 0, 0]),
     requestCommand(0x4c, [11, 1]),
-    requestCommand(0x34, [10, 0, 0]),
+    requestCommand(0x34, [12, 0, 0]),
     requestCommand(0x34, [11, 0x91, 1]),
     requestCommand(0x34, [11, 0]),
     requestCommand(0x12),
@@ -395,15 +395,14 @@ test('read-only USB rejects a gain report even after the exact FIR408 identity',
   handle.inputs.push(reply(0x13, Buffer.from(firIdentity, 'ascii')));
   await transport.request(requestCommand(0x13), () => true);
 
-  assert.equal(transport.usbOut8GainAuthorized, false);
+  assert.equal(transport.usbGainWritable, false);
   await assert.rejects(transport.request(gain, isAck), /read-only/);
   assert.equal(handle.outputs.length, 1);
 });
 
 test('processing writes require an exact USB identity and the correctly sized firmware record on either HID backend', async () => {
   const handle = new TestHandle();
-  // Windows permits checked processing even though its Out8 gain control is read-only.
-  const transport = new UsbTransport(handle, undefined, false, 'usb:fixture', true);
+  const transport = new UsbTransport(handle, undefined, true, 'usb:fixture');
   const valid = requestCommand(0x33, [11, 8, 120, 0, 170, 0, 21, 0, 1]);
   for (const id of ['FIR408 V0113P ', 'DSP408 V0104', 'DSP408 V0104P', 'FIR408 V0115P', '4x4MINI V010']) {
     handle.inputs.push(reply(0x13, Buffer.from(id)));
@@ -415,7 +414,7 @@ test('processing writes require an exact USB identity and the correctly sized fi
   for (const id of ['FIR408 V0113P', 'DSP408 V0104 ']) {
     handle.inputs.push(reply(0x13, Buffer.from(id)));
     await transport.request(requestCommand(0x13), () => true);
-    assert.equal(transport.usbOut8GainAuthorized, false);
+    assert.equal(transport.usbGainWritable, id === firIdentity);
     const before = handle.outputs.length;
     for (const bytes of [
       [0x33, 3, 8, 120, 0, 170, 0, 21, 0, 1], [0x33, 11, 8, 255, 0, 170, 0, 21, 0, 1],

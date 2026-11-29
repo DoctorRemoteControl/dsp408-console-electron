@@ -178,7 +178,7 @@ function validateRequest(command: Buffer, miniConfirmed: boolean, miniLinks: boo
           decodeLimiterRecord(processingFirmware, command[4], command.subarray(5), true)?.writable) return;
       break;
     case 0x34:
-      if (command.length === 7 && command[4] === 11 && command.readUInt16LE(5) <= 400) return;
+      if (command.length === 7 && command[4] < 12 && command.readUInt16LE(5) <= 400) return;
       break;
   }
   throw new Error('Unsupported DSP USB request.');
@@ -207,7 +207,6 @@ export class UsbTransport implements DspTransport {
   private pending: PendingRequest | undefined;
   private io = Promise.resolve();
   private processingFirmware: ProcessingFirmware | undefined;
-  private gainFirmwareConfirmed = false;
   private miniConfirmed = false;
   private miniLinkFirmwareConfirmed = false;
   private onClosing: ((closed: Promise<void>) => void) | undefined;
@@ -215,9 +214,8 @@ export class UsbTransport implements DspTransport {
   constructor(
     private readonly handle: UsbHidHandle,
     private readonly signal?: AbortSignal,
-    private readonly gainWritesSupported = true,
+    private readonly processingWritesSupported = true,
     readonly usbLinkEndpoint?: string,
-    private readonly processingWritesSupported = gainWritesSupported,
   ) {
     if (signal?.aborted) this.abort();
     else signal?.addEventListener('abort', this.abort, { once: true });
@@ -279,7 +277,7 @@ export class UsbTransport implements DspTransport {
           linkEndpoint = createHash('sha256').update(JSON.stringify([dirname(sysfsPath), info.serialNumber ?? ''])).digest('hex');
         }
         signal?.throwIfAborted();
-        const transport = new UsbTransport(handle, signal, !windows, `usb:${linkEndpoint}`, true);
+        const transport = new UsbTransport(handle, signal, true, `usb:${linkEndpoint}`);
         transport.onClosing = closed => {
           lease.closing = true;
           void closed.then(finish);
@@ -300,8 +298,8 @@ export class UsbTransport implements DspTransport {
     if (this.failure) throw this.failure.cause;
   }
 
-  get usbOut8GainAuthorized(): boolean {
-    return this.gainFirmwareConfirmed;
+  get usbGainWritable(): boolean {
+    return this.processingFirmware === 'FIR408 V0113P';
   }
 
   get usbProcessingWritable(): boolean {
@@ -346,9 +344,9 @@ export class UsbTransport implements DspTransport {
     }
     const command = Buffer.from(payload);
     validateRequest(command, this.miniConfirmed, this.usbMiniLinkAuthorized, this.processingFirmware);
-    if (command[3] === 0x34 && !this.gainFirmwareConfirmed) {
-      throw new Error(this.gainWritesSupported
-        ? 'USB Out8 gain requires a confirmed FIR408 V0113P identity.'
+    if (command[3] === 0x34 && !this.usbGainWritable) {
+      throw new Error(this.processingWritesSupported
+        ? 'USB gain requires a confirmed FIR408 V0113P identity.'
         : 'DSP settings are read-only over USB.');
     }
     const out = Buffer.alloc(OUTPUT_SIZE);
@@ -377,7 +375,6 @@ export class UsbTransport implements DspTransport {
         try {
           if (command[3] === 0x10 || command[3] === 0x13) {
             this.processingFirmware = undefined;
-            this.gainFirmwareConfirmed = false;
             this.miniConfirmed = false;
             this.miniLinkFirmwareConfirmed = false;
           }
@@ -408,7 +405,6 @@ export class UsbTransport implements DspTransport {
               this.miniConfirmed = isMiniFirmware(name);
               this.miniLinkFirmwareConfirmed = this.miniConfirmed && reply.subarray(4).equals(Buffer.from(name, 'ascii'));
             }
-            if (verified) this.gainFirmwareConfirmed = this.gainWritesSupported;
             this.clearPending();
             resolve(reply);
           }
@@ -436,7 +432,6 @@ export class UsbTransport implements DspTransport {
     if (this.failure) return;
     this.failure = { cause };
     this.processingFirmware = undefined;
-    this.gainFirmwareConfirmed = false;
     this.miniLinkFirmwareConfirmed = false;
     this.signal?.removeEventListener('abort', this.abort);
     this.clearPending()?.reject(cause);
