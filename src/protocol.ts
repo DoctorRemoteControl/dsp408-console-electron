@@ -1,5 +1,5 @@
 import type {
-  ChannelState, CompactClassicFirmware, CompressorState, CompressorValues, CrossoverPass, CrossoverState, Firmware, FirGeneratorState,
+  ChannelLinkGroup, ChannelState, CompactClassicFirmware, CompressorState, CompressorValues, CrossoverPass, CrossoverState, Firmware, FirGeneratorState,
   FirGeneratorValues, FirMode, GateState, GateValues, LimiterState, LimiterValues, MiniFirmware, MiniInputFlags, MatrixRow, PeqBand, PeqFilterType,
   PeqValues, TestToneState,
 } from './types.js';
@@ -643,7 +643,10 @@ export function readLinkWords(
 
 export function isUnlinkedChannel(links: readonly (number | null)[], channel: number): boolean {
   const target = channel < FIRST_OUTPUT ? channel : channel - FIRST_OUTPUT;
-  if (links[target] !== (1 << target)) return false;
+  return links[target] === (1 << target) && validLinkBank(links);
+}
+
+function validLinkBank(links: readonly (number | null)[]): boolean {
   // Owner words form a disjoint partition. Followers have zero and an earlier owner.
   let covered = 0;
   for (const [index, mask] of links.entries()) {
@@ -655,6 +658,21 @@ export function isUnlinkedChannel(links: readonly (number | null)[], channel: nu
     } else if (!(covered & bit)) return false;
   }
   return true;
+}
+
+export function readV0104LinkGroups(blocks: ReadonlyMap<number, Uint8Array>): (ChannelLinkGroup | null)[] {
+  const groups: (ChannelLinkGroup | null)[] = Array(CHANNEL_COUNT).fill(null);
+  for (const first of [0, FIRST_OUTPUT]) {
+    const links = readLinkWords(crossoverLinkAddresses('DSP408 V0104', first), blocks);
+    if (!validLinkBank(links)) continue;
+    for (const [owner, mask] of links.entries()) {
+      if (!mask) continue;
+      const members = links.flatMap((_, member) => mask & (1 << member) ? [first + member] : []);
+      const group = { owner: first + owner, members };
+      for (const member of members) groups[member] = group;
+    }
+  }
+  return groups;
 }
 
 function crossoverAddress(firmware: Firmware, channel: number): number {

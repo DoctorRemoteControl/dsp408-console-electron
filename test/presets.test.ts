@@ -64,6 +64,13 @@ async function fixture(
           activeName.copy(payload, 7);
           if (recalled) Buffer.from('Lead    ').copy(payload, 21);
         }
+        if (!fir) {
+          const inputLinkWords: Record<number, [number, number]> = {
+            3: [4, recalled ? 9 : 1], 5: [44, 2], 8: [34, 4], 11: [24, recalled ? 0 : 8],
+          };
+          const word = inputLinkWords[selector];
+          if (word) payload.writeUInt16LE(word[1], 5 + word[0]);
+        }
         if (recalled && selector === 3) {
           payload.writeUInt16LE(6, 5 + (fir ? 0 : 2));
           if (!fir) payload.writeUInt16LE(1, 5);
@@ -139,6 +146,10 @@ for (const firmware of ['DSP408 V0104', 'FIR408 V0113P'] as const) {
     if (count === 19) {
       assert.equal(prior.channels[4].firMode, 'iir');
       assert.equal(result.snapshot.channels[4].firMode, 'fir');
+    } else {
+      assert.deepEqual(prior.channels[3].linkGroup, { owner: 3, members: [3] });
+      assert.deepEqual(result.snapshot.channels[3].linkGroup, { owner: 0, members: [0, 3] });
+      assert.equal(result.snapshot.channels[11].linkGroup, null);
     }
     assert.equal(result.snapshot.awaitingFreshMeters, true);
     assert.ok(result.snapshot.channels.every(channel => channel.levelDb === null && channel.clip === null && channel.limiter === null));

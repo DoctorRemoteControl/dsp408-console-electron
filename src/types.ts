@@ -185,6 +185,11 @@ export interface FirGeneratorEditResult {
 
 export type FirExportResult = { status: 'saved'; fileName: string } | { status: 'cancelled' };
 
+export interface ChannelLinkGroup {
+  readonly owner: number;
+  readonly members: readonly number[];
+}
+
 export interface ChannelState {
   index: number;
   name: string;
@@ -197,6 +202,8 @@ export interface ChannelState {
   delayWritable: boolean;
   polarityWritable: boolean;
   crossover: CrossoverState | null;
+  /** Absent on other firmware, null when this channel's link bank is invalid. */
+  linkGroup?: ChannelLinkGroup | null;
   firMode?: FirMode | null;
   gainWritable: boolean;
   muteWritable: boolean;

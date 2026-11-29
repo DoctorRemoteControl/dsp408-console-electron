@@ -4,6 +4,7 @@ const settingsButton = document.querySelector("#open-channel-settings");
 const settingsDialog = document.querySelector("#channel-settings");
 const settingsClose = document.querySelector("#close-channel-settings");
 const settingsChannel = document.querySelector("#settings-channel");
+const settingsLinkGroup = document.querySelector("#settings-link-group");
 const settingsStatus = document.querySelector("#settings-status");
 const settingsReadOnly = document.querySelector("#settings-read-only");
 const settingsTiming = document.querySelector(".settings-timing");
@@ -258,6 +259,21 @@ function renderPass(pass, settings, writeReady) {
   editor.apply.disabled = !editable || !draft;
 }
 
+function renderSettingsLinkGroup(channel) {
+  settingsLinkGroup.hidden = snapshot.firmware !== "DSP408 V0104";
+  if (settingsLinkGroup.hidden) return;
+
+  const group = channel?.linkGroup;
+  if (!group) {
+    setText(settingsLinkGroup, translate("channelLinkUnknown"));
+  } else if (group.members.length === 1) {
+    setText(settingsLinkGroup, translate("channelLinkIndependent"));
+  } else {
+    const peers = group.members.filter(index => index !== group.owner).map(index => channelNames[index]);
+    setText(settingsLinkGroup, translate("channelLinkGroup", { owner: channelNames[group.owner], peers: peers.join(", ") }));
+  }
+}
+
 function renderChannelSettings(status, writeReady) {
   const supported = supportsChannelSettings(snapshot);
   settingsButton.hidden = !supported;
@@ -277,6 +293,7 @@ function renderChannelSettings(status, writeReady) {
   settingsDialog.dataset.readOnly = String(readOnly);
   settingsReadOnly.hidden = !readOnly;
   const channel = readError ? undefined : snapshotChannel(settingsIndex);
+  renderSettingsLinkGroup(channel);
   renderSettingsFirMode(channel, editReady);
   renderSettingsName(channel, editReady);
   const delay = Number.isFinite(channel?.delayMs) ? delayFormat.format(channel.delayMs) : "";

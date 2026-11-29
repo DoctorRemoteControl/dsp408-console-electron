@@ -19,14 +19,14 @@ import {
   parameterBlock, peqBandCount, peqBlocks, peqWrite, polarityWrite, presetRecallRequest, presetSlotCount,
   presetStoreRequest, readActivePresetName, readActivePresetSlot, readBlockReply, readBlockRequest, readChannelNameRecord,
   readCompactOutputDynamicsRecord, readCompactPeqState, readCompressorRecord, readCrossoverRecord, readFirGeneratorRecord, readGateRecord, readLimiterRecord, readLinkWords, readMatrixRecord,
-  readPeqRecord, readPresetAvailability,
+  readPeqRecord, readPresetAvailability, readV0104LinkGroups,
   readPresetDirectoryName, requestCommand, requiredBlocks, requiredUsbBlocks, sameCrossoverCompanion, supportsCompactCrossover, supportsCompactMatrix, supportsCompactPeq, supportsCompactScalars,
   testToneBlock, testToneSineFrequency, timingLocation, trimNamePadding, type MatrixChange, type TestToneFirmware, type TimingField,
 } from './protocol.js';
 import { ResponseTimeout, TcpTransport } from './transport.js';
 import { isUsbDevicePath, UsbTransport } from './usb-transport.js';
 import type {
-  ActivePreset, ChannelNameEditResult, ChannelState, CompressorEditResult, CompressorState,
+  ActivePreset, ChannelLinkGroup, ChannelNameEditResult, ChannelState, CompressorEditResult, CompressorState,
   CompressorValues, ConnectionTarget, CrossoverEditResult, CrossoverPass, CrossoverState,
   DspTransport, Firmware, FirGeneratorEditResult, FirGeneratorState, FirGeneratorValues, FirMode, FirModeEditResult,
   GateEditResult, GateState, GateValues,
@@ -63,6 +63,7 @@ type Session = {
   channelNames: (Buffer | null)[];
   timing: ReturnType<typeof decodeChannelTiming>[];
   crossovers: (CrossoverState | null)[];
+  linkGroups?: (ChannelLinkGroup | null)[];
   firModes: (FirMode | null | undefined)[];
   activePreset: ActivePreset | null;
   testTone: TestToneState | null;
@@ -883,6 +884,7 @@ export class DesktopController {
   private loadChannelDetails(session: Session, firmware: Firmware, blocks: ReadonlyMap<number, Uint8Array>): void {
     session.timing = CHANNELS.map((_, index) => decodeChannelTiming(firmware, index, blocks));
     this.loadCrossovers(session, firmware, blocks);
+    if (firmware === 'DSP408 V0104') session.linkGroups = readV0104LinkGroups(blocks);
     session.firModes = CHANNELS.map((_, index) => {
       const location = firModeLocation(firmware, index);
       return location ? decodeFirMode(blocks.get(location.block)?.[location.offset]) : undefined;
@@ -1342,6 +1344,7 @@ export class DesktopController {
           ...timing,
           ...session.meters[index],
           crossover: session.crossovers[index] ?? null,
+          ...(session.linkGroups ? { linkGroup: session.linkGroups[index] } : {}),
           ...(firMode === undefined ? {} : { firMode }),
           delayWritable: timingWritable && timing?.delayMs != null,
           polarityWritable: timingWritable && timing?.polarityInverted != null,

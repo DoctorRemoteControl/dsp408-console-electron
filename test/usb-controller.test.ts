@@ -67,7 +67,11 @@ for (const firmware of ['DSP408 V0104', 'FIR408 V0113P'] as const) {
     };
     store(fir ? 148 : 150, fir ? Buffer.from([1, 0]) : Buffer.from([0, 1]));
     store(fir ? 150 : 152, Buffer.from([6, 0]));
-    if (!fir) store(1300, Buffer.from([0, 255]));
+    if (!fir) {
+      store(1300, Buffer.from([0, 255]));
+      [154, 294, 434, 574, 678, 782, 886, 990, 1094, 1198, 1302, 1406].forEach((address, index) =>
+        store(address, Buffer.from([[9, 2, 4, 0, 1, 130, 4, 8, 16, 32, 64, 0][index], 0])));
+    }
     const row = fir ? 11 : 5;
     const pair = fir ? 'aa002c010a142401' : 'aa002c010a14';
     store(fir ? 1344 : 698, Buffer.from(pair, 'hex'));
@@ -92,6 +96,13 @@ for (const firmware of ['DSP408 V0104', 'FIR408 V0113P'] as const) {
     if (fir) {
       assert.deepEqual(snapshot.channels.slice(4).map(channel => channel.firMode),
         ['fir', 'iir', 'fir', 'iir', 'fir', 'iir', null, 'iir']);
+      assert.ok(snapshot.channels.every(channel => !Object.hasOwn(channel, 'linkGroup')));
+    } else {
+      assert.deepEqual(snapshot.channels[0].linkGroup, { owner: 0, members: [0, 3] });
+      assert.deepEqual(snapshot.channels[3].linkGroup, { owner: 0, members: [0, 3] });
+      assert.deepEqual(snapshot.channels[4].linkGroup, { owner: 4, members: [4] });
+      assert.deepEqual(snapshot.channels[5].linkGroup, { owner: 5, members: [5, 11] });
+      assert.deepEqual(snapshot.channels[11].linkGroup, { owner: 5, members: [5, 11] });
     }
     assert.equal(snapshot.channels[0].delayMs, 6 / 96);
     assert.equal(snapshot.channels[0].polarityInverted, true);
@@ -242,6 +253,7 @@ test('DSP408 V0104P reads USB crossover, dynamics and test tone with read-only c
   t.after(() => controller.disconnect());
   const snapshot = await controller.connect({ transport: 'usb', devicePath: '/dev/hidraw9' });
   assert.equal(snapshot.firmware, 'DSP408 V0104P');
+  assert.ok(snapshot.channels.every(channel => !Object.hasOwn(channel, 'linkGroup')));
   assert.ok(snapshot.channels.every(channel => channel.levelDb === -140 && !channel.gainWritable && !channel.muteWritable));
   assert.equal(snapshot.channels[11].panelLimit, false);
   await assert.rejects(controller.setGain(11, -6), /read-only/i);
