@@ -22,7 +22,7 @@ async function checkLinkRecovery(page) {
     await page.locator("#host-connection summary").click();
     await page.locator("#host-disconnect").click();
     await connectTcp(page, peer.target.port);
-    await page.locator("#nav-diagnostics").click();
+    await page.locator("#nav-channel").click();
     const panel = page.locator(".control-card").filter({ has: page.getByRole("heading", { name: "Channel links", exact: true }) });
     await panel.getByLabel("Bank").selectOption("outputs");
     await panel.getByLabel("Out1", { exact: true }).check();
@@ -39,7 +39,7 @@ async function checkLinkRecovery(page) {
     // The new renderer must recover the persisted plan for this exact TCP peer.
     await page.reload();
     await connectTcp(page, peer.target.port);
-    await page.locator("#nav-diagnostics").click();
+    await page.locator("#nav-channel").click();
     await panel.getByText("Out1 leads · Followers Out4").waitFor();
     assert.deepEqual(writes(), [[2, 9]]);
     await apply.click();
@@ -107,10 +107,10 @@ async function exercise() {
     await page.waitForFunction(() => document.querySelectorAll(".channel-led").length === 12);
     await page.locator("#nav-channel").click();
     await page.locator("#channel-select").selectOption("Out8");
-    await page.locator(".channel-tools [data-icon=eq]").click();
+    await page.locator("#nav-eq").click();
+    assert.equal(await page.locator("#channel-select").inputValue(), "Out8");
     await page.locator(".eq-point").first().waitFor();
     assert.equal(await page.locator(".eq-point").count(), 9);
-    await page.locator(".eq-editor [data-icon=close]").click();
     await page.locator("#nav-diagnostics").click();
     const filename = join(profile, "fir-export.txt");
     await app.evaluate(({ dialog }, filePath) => {
@@ -145,6 +145,7 @@ async function exercise() {
       () => document.querySelector('.channel[data-channel="Out1"] .mute').getAttribute("aria-pressed") === "true"
     );
     await page.locator("#open-presets").click();
+    await page.locator("#nav-presets[aria-current=page]").waitFor();
     await page.getByRole("button", { name: "Read preset list" }).click();
     await page.locator("#mini-preset-slot").selectOption("U02");
     await page.locator("#mini-preset-name").fill("Bühne €");

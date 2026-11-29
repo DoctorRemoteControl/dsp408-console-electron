@@ -36,7 +36,7 @@ async function exercise() {
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));
     const channel = page.locator("#channel-select");
-    const tools = page.getByRole("navigation", { name: "Channel processing" });
+    const tools = page.getByRole("group", { name: "Dynamics processors" });
     async function editDynamics(shortcut, op, label, value) {
       await tools.getByRole("button", { name: shortcut, exact: true }).click();
       const form = page.locator('form[data-op="' + op + '"]');
@@ -94,16 +94,17 @@ async function exercise() {
         assert.equal(await filters.count(), 0);
         assert.equal(await output.locator('form[data-op="fir-mode"]').count(), 0);
       }
-      await page.locator("#nav-channel").click();
+      await page.locator("#nav-dynamics").click();
       await channel.selectOption("Out8");
       await editDynamics("Limiter", "limiter", "Knee (dB)", "3");
-      await tools.getByRole("button", { name: "Open EQ editor" }).click();
+      await page.locator("#nav-eq").click();
+      assert.equal(await channel.inputValue(), "Out8");
       const eq = page.locator(".eq-editor");
       await eq.getByRole("group", { name: "EQ bands" }).getByRole("button", { name: "Band 9", exact: true }).click();
       await eq.getByLabel("Gain (dB)", { exact: true }).fill("2");
       await eq.getByRole("button", { name: "Apply", exact: true }).click();
       await eq.getByText("Change confirmed", { exact: true }).waitFor();
-      await eq.locator("[data-icon=close]").click();
+      await page.locator("#nav-dynamics").click();
       if (i === 0) await channel.selectOption("InD");
       await editDynamics("Compressor", i === 0 ? "input-compressor" : "output-compressor", "Threshold (dB)", "-6");
       await channel.selectOption("InD");
