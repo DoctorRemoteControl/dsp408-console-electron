@@ -600,7 +600,7 @@ export function compactScalarOperation(
   return {
     blocks, payload,
     record: (data: ReadonlyMap<number, Uint8Array>) => readConfigurationField(data, address, size),
-    links: (data: ReadonlyMap<number, Uint8Array>) => readCompactCrossoverLinks(linkAddresses, data),
+    links: (data: ReadonlyMap<number, Uint8Array>) => readLinkWords(linkAddresses, data),
     expected: (before: Buffer) => {
       const expected = Buffer.from(before);
       if (mute) {
@@ -627,13 +627,21 @@ export function compactCrossoverLinkAddresses(firmware: Firmware, channel: numbe
     .filter(index => index >= FIRST_OUTPUT).map(index => 394 + 100 * (index - FIRST_OUTPUT));
 }
 
-export function readCompactCrossoverLinks(
+export function crossoverLinkAddresses(firmware: Firmware, channel: number): readonly number[] {
+  if (firmware !== 'DSP408 V0104') return compactCrossoverLinkAddresses(firmware, channel);
+  const gains = CLASSIC_PROFILE.gainAddresses;
+  const bank = channel < FIRST_OUTPUT ? gains.slice(0, FIRST_OUTPUT) : gains.slice(FIRST_OUTPUT);
+  // The 16-bit link word follows the gain, delay and polarity words.
+  return bank.map(address => address + 6);
+}
+
+export function readLinkWords(
   addresses: readonly number[], blocks: ReadonlyMap<number, Uint8Array>,
 ): readonly (number | null)[] {
   return addresses.map(address => readConfigurationField(blocks, address, 2)?.readUInt16LE() ?? null);
 }
 
-export function compactCrossoverUnlinked(links: readonly (number | null)[], channel: number): boolean {
+export function isUnlinkedChannel(links: readonly (number | null)[], channel: number): boolean {
   const target = channel < FIRST_OUTPUT ? channel : channel - FIRST_OUTPUT;
   if (links[target] !== (1 << target)) return false;
   // Owner words form a disjoint partition. Followers have zero and an earlier owner.

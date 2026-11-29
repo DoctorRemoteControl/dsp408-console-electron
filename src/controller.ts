@@ -3,8 +3,8 @@ import {
   BLOCK_SIZE, canWriteFirGenerator, CHANNEL_LABEL_SIZE, channelNameBlocks, channelNameWrite,
   classicMeterBlocks, decodeMiniMeters, meterChannelIndexes, MINI_METER_BLOCKS, compressorBlocks, compressorChannels,
   compressorRecordSize, compressorWrite, configurationBlockCount,
-  crossoverBlocks, crossoverRecordSize, crossoverWrite, decodeActivePresetName,
-  compactCrossoverBlocks, compactCrossoverLinkAddresses, compactCrossoverUnlinked, compactScalarBlocks,
+  crossoverBlocks, crossoverLinkAddresses, crossoverRecordSize, crossoverWrite, decodeActivePresetName,
+  compactCrossoverBlocks, compactCrossoverLinkAddresses, compactScalarBlocks,
   compactScalarOperation, COMPACT_OUTPUT_DYNAMICS_SIZE, decodeCompactScalars, decodeTestTone,
   type CompactScalar, decodeChannelSettings, decodeChannelTiming, decodeCompressorRecord, decodeCrossoverPair, decodeFirGeneratorRecord,
   decodeFirMode, decodeFirWindow, decodeGateRecord, DSP408_V0104P,
@@ -13,12 +13,12 @@ import {
   encodePresetName, FIR_EXPORT_TAPS, FIR_GENERATOR_RECORD_SIZE, FIR_WINDOW_TAPS, firGeneratorBlocks, firGeneratorWrite,
   firModeLocation, firWindowRequest, gainWrite,
   gateBlocks, gateChannels, GATE_RECORD_SIZE,
-  identifyFirmware, isAck, isCompactClassicFirmware, isFirWindowReply, isMeterOnlyFirmware, isMiniFirmware, isPresetNameAck, isReply, limiterBlocks,
+  identifyFirmware, isAck, isCompactClassicFirmware, isFirWindowReply, isMeterOnlyFirmware, isMiniFirmware, isPresetNameAck, isReply, isUnlinkedChannel, limiterBlocks,
   limiterRecordSize, matrixBlocks, matrixGainWrite, matrixOutputIndices,
   matrixRouteWrite, muteWrite,
   parameterBlock, peqBandCount, peqBlocks, peqWrite, polarityWrite, presetRecallRequest, presetSlotCount,
   presetStoreRequest, readActivePresetName, readActivePresetSlot, readBlockReply, readBlockRequest, readChannelNameRecord,
-  readCompactCrossoverLinks, readCompactOutputDynamicsRecord, readCompactPeqState, readCompressorRecord, readCrossoverRecord, readFirGeneratorRecord, readGateRecord, readLimiterRecord, readMatrixRecord,
+  readCompactOutputDynamicsRecord, readCompactPeqState, readCompressorRecord, readCrossoverRecord, readFirGeneratorRecord, readGateRecord, readLimiterRecord, readLinkWords, readMatrixRecord,
   readPeqRecord, readPresetAvailability,
   readPresetDirectoryName, requestCommand, requiredBlocks, requiredUsbBlocks, sameCrossoverCompanion, supportsCompactCrossover, supportsCompactMatrix, supportsCompactPeq, supportsCompactScalars,
   testToneBlock, testToneSineFrequency, timingLocation, trimNamePadding, type MatrixChange, type TestToneFirmware, type TimingField,
@@ -366,7 +366,7 @@ export class DesktopController {
       throw new Error('The crossover must be read before changing it.');
     }
     const baseline = Buffer.from(revision, 'hex');
-    const linkAddresses = compactCrossoverLinkAddresses(session.firmware, index);
+    const linkAddresses = crossoverLinkAddresses(session.firmware, index);
     const blocks = [...new Set([...crossoverBlocks(session.firmware, index),
       ...linkAddresses.map(address => Math.floor(address / BLOCK_SIZE))])];
     const target = encodeCrossoverTarget(frequencyHz, mode);
@@ -391,14 +391,15 @@ export class DesktopController {
       if (!observed) throw new Error('No reliable starting value is available for this channel.');
 
       const compact = supportsCompactCrossover(session.firmware);
-      if (compact && !compactCrossoverUnlinked(before.links, index)) {
+      if (linkAddresses.length && !isUnlinkedChannel(before.links, index)) {
         throw new Error('Linked channels or invalid link settings prevent crossover edits.');
       }
       const selector = compact && index >= FIRST_OUTPUT ? index - 2 : index;
       const change = crossoverWrite(selector, pass, before.record, target);
       const actual = await this.writeAndReadBack(session, change.payload, readCurrent);
       const verified = actual.record.equals(change.expected);
-      if (compact && (!verified || before.links.some((word, i) => word !== actual.links[i]))) {
+      const linksChanged = before.links.some((word, i) => word !== actual.links[i]);
+      if (linksChanged || (compact && !verified)) {
         const text = 'The crossover change could not be verified. Reconnect and check the stored values.';
         this.fail(session, text);
         throw new Error(text);
@@ -702,13 +703,13 @@ export class DesktopController {
       if (compact) {
         const previous = readCompactPeqState(firmware, index, before.data);
         if (!previous) throw new Error('No reliable starting value is available for this PEQ band.');
-        const topology = readCompactCrossoverLinks(links, before.data);
-        if (!compactCrossoverUnlinked(topology, index)) {
+        const topology = readLinkWords(links, before.data);
+        if (!isUnlinkedChannel(topology, index)) {
           throw new Error('Linked channels or invalid link settings prevent PEQ edits.');
         }
         const expected = expectedCompactPeqState(previous, band, change.expected);
         const actual = await this.writeAndReadBack(session, change.payload, readCurrent);
-        const actualLinks = readCompactCrossoverLinks(links, actual.data);
+        const actualLinks = readLinkWords(links, actual.data);
         if (!readCompactPeqState(firmware, index, actual.data)?.equals(expected) ||
             topology.some((word, i) => word !== actualLinks[i])) {
           const message = 'The PEQ change could not be verified. Reconnect and check the stored values.';
@@ -1007,7 +1008,7 @@ export class DesktopController {
         throw new Error(message);
       }
       const links = operation.links(before);
-      if (!compactCrossoverUnlinked(links, index)) {
+      if (!isUnlinkedChannel(links, index)) {
         throw new Error('Linked channels or invalid link settings prevent channel edits.');
       }
       const expected = operation.expected(record);
@@ -1063,7 +1064,7 @@ export class DesktopController {
       const readCurrent = async () => {
         const data = await this.readConfigurationBlocks(session, blocks);
         const row = readMatrixRecord(session.firmware, index, data);
-        const topology = readCompactCrossoverLinks(links, data);
+        const topology = readLinkWords(links, data);
         if (!row || topology.includes(null)) throw new Error('Invalid DSP routing matrix readback.');
         return { row, links: topology };
       };
@@ -1113,7 +1114,7 @@ export class DesktopController {
     const data = await this.readConfigurationBlocks(session, blocks);
     const record = readCrossoverRecord(session.firmware, index, data);
     if (!record) throw new Error('Invalid DSP crossover readback.');
-    return { record, links: readCompactCrossoverLinks(linkAddresses, data) };
+    return { record, links: readLinkWords(linkAddresses, data) };
   }
 
   private async readConfigurationBlocks(session: ReadySession, blocks: readonly number[]): Promise<Map<number, Uint8Array>> {
@@ -1144,7 +1145,7 @@ export class DesktopController {
       const readCurrent = async () => {
         const data = await this.readDynamicsBlocks(session, blocks);
         const record = input ? readGateRecord(firmware, index, data) : readCompactOutputDynamicsRecord(firmware, index, data);
-        const links = readCompactCrossoverLinks(linkAddresses, data);
+        const links = readLinkWords(linkAddresses, data);
         if (!record || links.includes(null)) throw new Error('Invalid DSP dynamics readback.');
         return { record, links };
       };
@@ -1153,7 +1154,7 @@ export class DesktopController {
       const observed = readSelected(before.record);
       if (before.record.toString('hex') !== revision) return { status: 'stale', record: observed };
       if (!observed?.writable) throw new Error('The stored dynamics settings are unavailable or read-only.');
-      if (!compactCrossoverUnlinked(before.links, index)) {
+      if (!isUnlinkedChannel(before.links, index)) {
         throw new Error('Linked channels or invalid link settings prevent dynamics edits.');
       }
 

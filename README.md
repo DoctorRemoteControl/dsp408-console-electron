@@ -151,8 +151,10 @@ decimal per line with enough precision to recover the original Float32
 values. Longer filters are represented by their first 512 coefficients.
 
 **Channel settings** also provides delay, polarity, and high-pass and low-pass
-crossover controls. DSP408 V0104 supports crossover editing on
-all channels. FIR408 V0113P supports crossover editing on the eight outputs.
+crossover controls. DSP408 V0104 supports crossover editing on unlinked
+channels. The app checks the complete input or output bank of link words
+before writing and again after the DSP acknowledgment. FIR408 V0113P
+supports crossover editing on the eight outputs.
 Delay accepts 0 to 680 ms and follows the editors' whole-step conversion at
 96 steps per millisecond. The editor prefills a six-decimal value that preserves
 the current step when applied again.

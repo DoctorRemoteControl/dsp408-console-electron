@@ -163,46 +163,52 @@ test('FIR LAN timing writes verify raw values from the separate InA blocks', asy
   await assert.rejects(controller.setDelay(0, 680.001), /delay/i);
 });
 
-test('V0104 LAN uses six-byte crossover records on inputs and outputs without Q', async t => {
-  const inputPair = Buffer.from('aa002c010a00', 'hex');
-  const outputPair = Buffer.from('0000aa000514', 'hex');
-  let delayWord = 0;
-  let polarityWord = 0;
+const classicCrossoverAddresses = [142, 282, 422, 562, 594, 698, 802, 906, 1010, 1114, 1218, 1322];
+const classicLinkAddresses = [154, 294, 434, 574, 678, 782, 886, 990, 1094, 1198, 1302, 1406];
+
+async function classicFixture(t: TestContext, afterWrite: (config: Buffer) => void = () => {}) {
+  const config = Buffer.alloc(1448);
+  const inputPair = config.subarray(142, 148);
+  const outputPair = config.subarray(698, 704);
+  Buffer.from('aa002c010a00', 'hex').copy(inputPair);
+  Buffer.from('0000aa000514', 'hex').copy(outputPair);
+  classicLinkAddresses.forEach((address, i) => config.writeUInt16LE(1 << (i < 4 ? i : i - 4), address));
+
   const peer = await simulatedDsp('DSP408 V0104', 'normal', (request, response) => {
     if (request[3] === 0x31 || request[3] === 0x32) {
       assert.equal(request.length, 8);
-      const pair = request[4] === 0 ? inputPair : outputPair;
+      const address = classicCrossoverAddresses[request[4]];
       const pass = request[3] === 0x32 ? 0 : 1;
-      pair.writeUInt16LE(request.readUInt16LE(5), pass * 2);
-      pair[4 + pass] = request[7];
+      config.writeUInt16LE(request.readUInt16LE(5), address + pass * 2);
+      config[address + 4 + pass] = request[7];
+      afterWrite(config);
       return response;
     }
     if (request[3] === 0x38) {
       assert.equal(request[4], 10);
-      delayWord = request.readUInt16LE(5);
+      config.writeUInt16LE(request.readUInt16LE(5), 1300);
       return response;
     }
     if (request[3] === 0x36) {
       assert.equal(request[4], 0);
-      polarityWord = 0x100; // A nonzero alternate raw word is inverted but is not a verified write of 1.
+      // A nonzero alternate raw word is inverted but is not a verified write of 1.
+      config.writeUInt16LE(0x100, 150);
       return response;
     }
     if (!response || request[3] !== 0x27) return response;
     const block = request[4];
     const payload = Buffer.from(response.subarray(2, -3));
-    for (const [start, data] of [[142, inputPair], [698, outputPair]] as const) {
-      for (const [offset, value] of data.entries()) {
-        const address = start + offset;
-        if (Math.floor(address / 50) === block) payload[5 + address % 50] = value;
-      }
-    }
-    if (block === 3) payload.writeUInt16LE(polarityWord, 5);
-    if (block === 26) payload.writeUInt16LE(delayWord, 5);
+    config.copy(payload, 5, block * 50, block * 50 + 50);
     return encodeFrame(payload);
   });
   const controller = new DesktopController();
   t.after(async () => { controller.disconnect(); await peer.close(); });
   const ready = await controller.connect(peer.target);
+  return { controller, peer, ready, config, inputPair, outputPair };
+}
+
+test('V0104 LAN verifies six-byte crossover pairs and the full input or output link bank', async t => {
+  const { controller, peer, ready, config, inputPair, outputPair } = await classicFixture(t);
   assert.equal(peer.requests.length, 56);
   assert.equal(ready.channels[0].polarityWritable, true);
   assert.equal(ready.channels[10].delayWritable, true);
@@ -216,18 +222,24 @@ test('V0104 LAN uses six-byte crossover records on inputs and outputs without Q'
   assert.equal(input.hp.writable, true);
   assert.equal(output.lp.writable, true);
 
+  // Another valid link in the same bank still permits an independent target.
+  config.writeUInt16LE(0b0110, 294);
+  config.writeUInt16LE(0, 434);
   let start = peer.requests.length;
   const verified = await controller.setCrossover(0, 'hp', 20160, 'lr48', input.revision);
   assert.equal(verified.status, 'verified');
+  const inputReads = [2, 3, 5, 8, 11].map(block => [0x27, block]);
   assert.deepEqual(peer.requests.slice(start).map(request => [...request.subarray(3)]),
-    [[0x27, 2], [0x32, 0, 0x2c, 0x01, 20], [0x27, 2]]);
+    [...inputReads, [0x32, 0, 0x2c, 0x01, 20], ...inputReads]);
   assert.equal(verified.snapshot.channels[0].crossover?.revision, inputPair.toString('hex'));
 
   start = peer.requests.length;
   const lowPass = await controller.setCrossover(5, 'lp', 1000, 'bs24', output.revision);
   assert.equal(lowPass.status, 'verified');
+  const outputReads = [13, 14, 15, 17, 19, 21, 23, 26, 28].map(block => [0x27, block]);
   assert.deepEqual(peer.requests.slice(start).map(request => [...request.subarray(3)]),
-    [[0x27, 13], [0x27, 14], [0x31, 5, 0xaa, 0x00, 9], [0x27, 13], [0x27, 14]]);
+    [...outputReads, [0x31, 5, 0xaa, 0x00, 9], ...outputReads]);
+  assert.equal(lowPass.companionUnchanged, true);
 
   start = peer.requests.length;
   const delay = await controller.setDelay(10, 680);
@@ -236,4 +248,63 @@ test('V0104 LAN uses six-byte crossover records on inputs and outputs without Q'
   assert.equal(controller.getSnapshot().channels[0].polarityInverted, true);
   assert.deepEqual(peer.requests.slice(start).map(request => [...request.subarray(3)]),
     [[0x38, 10, 0, 255], [0x27, 26], [0x36, 0, 1], [0x27, 3]]);
+});
+
+test('V0104 LAN crossover refuses linked owners and followers in both banks before sending a setter', async t => {
+  const { controller, peer, ready, config } = await classicFixture(t);
+  config.writeUInt16LE(0b11, 154);
+  config.writeUInt16LE(0, 294);
+  config.writeUInt16LE(0b11, 678);
+  config.writeUInt16LE(0, 782);
+  const start = peer.requests.length;
+
+  for (const index of [0, 1, 4, 5]) {
+    for (const pass of ['hp', 'lp'] as const) {
+      await assert.rejects(controller.setCrossover(index, pass, 2000, 'lr24', ready.channels[index].crossover!.revision),
+        /linked channels/i);
+    }
+  }
+
+  assert.ok(peer.requests.slice(start).every(request => request[3] === 0x27));
+  assert.equal(controller.getSnapshot().phase, 'connected');
+});
+
+test('V0104 LAN crossover refuses an invalid output link bank even for a self-owned target', async t => {
+  const { controller, peer, ready, config } = await classicFixture(t);
+  const before = ready.channels[out2].crossover!;
+  const start = peer.requests.length;
+
+  for (const invalidOut8 of [0, 0x180]) {
+    config.writeUInt16LE(invalidOut8, 1406);
+    await assert.rejects(controller.setCrossover(out2, 'lp', 1000, 'bs24', before.revision), /invalid link/i);
+  }
+
+  assert.ok(peer.requests.slice(start).every(request => request[3] === 0x27));
+  assert.equal(controller.getSnapshot().phase, 'connected');
+});
+
+test('V0104 LAN crossover fails verification when another member of the bank is linked after ACK', async t => {
+  const { controller, peer, ready } = await classicFixture(t, config => {
+    config.writeUInt16LE(0xc0, 1302);
+    config.writeUInt16LE(0, 1406);
+  });
+  const before = ready.channels[out2].crossover!;
+  const start = peer.requests.length;
+
+  await assert.rejects(controller.setCrossover(out2, 'lp', 1000, 'bs24', before.revision), /could not be verified/i);
+  assert.equal(controller.getSnapshot().phase, 'error');
+  assert.equal(peer.requests.slice(start).filter(request => request[3] === 0x31).length, 1);
+});
+
+test('V0104 LAN crossover publishes an ACKed companion mismatch with unchanged link settings', async t => {
+  const { controller, ready, outputPair } = await classicFixture(t, config => {
+    config[698] ^= 1;
+  });
+  const before = ready.channels[out2].crossover!;
+
+  const result = await controller.setCrossover(out2, 'lp', 1000, 'bs24', before.revision);
+  assert.equal(result.status, 'mismatch');
+  assert.equal(result.companionUnchanged, false);
+  assert.equal(result.snapshot.phase, 'connected');
+  assert.equal(result.snapshot.channels[out2].crossover?.revision, outputPair.toString('hex'));
 });
