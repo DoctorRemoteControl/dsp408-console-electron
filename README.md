@@ -12,8 +12,8 @@ it reads the stored parameter back from the DSP and shows the actual value.
 | DSP408 V0104 | Live meters, settings reads and supported edits including test tone | Live meters and settings reads including test tone |
 | FIR408 V0113P | Live meters, channel link groups, settings reads and supported edits | Live meters, channel link groups and settings reads |
 | FIR408 V0115P | Live meters and read-only channel link groups | Live meters and read-only channel link groups |
-| DSP204 and DSP206 V0104 / V0104P | Live meters and checked gain, mute, delay, crossover, PEQ, routing matrix, input gate, output compressor, limiter and test tone edits | Live meters and crossover reads |
-| DSP408 V0104P | Live meters and read-only crossover, gate, compressor, limiter and test tone settings | Live meters and read-only crossover, gate, compressor, limiter and test tone settings |
+| DSP204 and DSP206 V0104 / V0104P | Live meters, channel link groups and checked gain, mute, delay, crossover, PEQ, routing matrix, input gate, output compressor, limiter and test tone edits | Live meters, crossover reads and channel link groups |
+| DSP408 V0104P | Live meters and read-only crossover, channel link groups, gate, compressor, limiter and test tone settings | Live meters and read-only crossover, channel link groups, gate, compressor, limiter and test tone settings |
 | `4x4MINI V010` and `4x4MINIPRO V010` | — | Live meters, channel settings, stored test tone and preset directory (read-only) |
 
 The Linux USB write exception is FIR408 V0113P Out8 gain.
@@ -26,8 +26,8 @@ For LIMIT, the app reads the blocks containing the compressor ratios
 and limiter thresholds at connection time. Those values gate the raw
 activity for the panel LIMIT indicator. Reading or editing the output dynamics
 records over Ethernet also refreshes these values.
-**Channel settings** shows the stored high-pass and low-pass filters over
-Ethernet and USB. On Ethernet, you can edit either pass on an unlinked
+**Channel settings** shows the stored high-pass and low-pass filters and link
+groups over Ethernet and USB. On Ethernet, you can edit either pass on an unlinked
 channel. The app checks the stored pair and the link settings before writing
 and verifies them after the DSP acknowledges the change. Over Ethernet, the
 channel cards provide gain and mute, and **Channel settings** provides delay.
@@ -45,8 +45,8 @@ Threshold uses 0.5 dB steps. Each edit requires an unlinked target and checks
 the full gate record or both output dynamics records and their bank's link
 words before and after the write. The compact limiter has a fixed ratio.
 
-DSP408 V0104P shows high-pass and low-pass settings for InA–InD and
-Out1–Out8 in **Channel settings**. **Input gates**, **Output compressors** and
+DSP408 V0104P shows high-pass and low-pass settings and link groups for
+InA–InD and Out1–Out8 in **Channel settings**. **Input gates**, **Output compressors** and
 **Limiters** read the stored dynamics settings on demand. On both Ethernet
 and USB HID, all DSP408 V0104P settings are read-only.
 

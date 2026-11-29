@@ -265,21 +265,28 @@ for (const firmware of ['4x4MINI V010', '4x4MINIPRO V010'] as const) {
 }
 
 for (const firmware of ['DSP204 V0104', 'DSP204 V0104P', 'DSP206 V0104', 'DSP206 V0104P'] as const) {
-  test(`${firmware} USB offers native read-only meters and supported crossovers`, async t => {
+  test(`${firmware} USB offers read-only meters, crossovers and channel link groups`, async t => {
     const meter = Buffer.alloc(42);
     Buffer.from('01002740353f3a353f3b404000ffffffb43fcf', 'hex').copy(meter);
     meter[40] = 1;
     meter[41] = 2;
     const configuration = new Map([[371, 1], [486, 220], [310, 170], [312, 215], [314, 10], [315, 20]]);
+    const outputs = firmware.startsWith('DSP204') ? 4 : 6;
+    configuration.set(154, 3); // InA owns InB.
+    configuration.set(394, 1 | (1 << (outputs - 1))); // Out1 owns the last output.
+    for (let output = 1; output < outputs - 1; output++) configuration.set(394 + 100 * output, 1 << output);
     const { controller, requests } = simulatedUsb(firmware, 'normal', '/dev/hidraw9', true,
       configuration, meter);
     t.after(() => controller.disconnect());
     const snapshot = await controller.connect({ transport: 'usb', devicePath: '/dev/hidraw9' });
-    const outputs = firmware.startsWith('DSP204') ? 4 : 6;
     const gateBlocks = outputs === 4 ? [7, 9, 11, 13] : [7, 9, 11, 13, 15, 17];
     assert.equal(snapshot.firmware, firmware);
     assert.deepEqual(snapshot.channels.map(channel => channel.index),
       [0, 1, ...Array.from({ length: outputs }, (_, output) => 4 + output)]);
+    assert.deepEqual(snapshot.channels[1].linkGroup, { owner: 0, members: [0, 1] });
+    assert.deepEqual(snapshot.channels[2].linkGroup, { owner: 4, members: [4, 3 + outputs] });
+    assert.deepEqual(snapshot.channels[3].linkGroup, { owner: 5, members: [5] });
+    assert.deepEqual(snapshot.channels.at(-1)?.linkGroup, { owner: 4, members: [4, 3 + outputs] });
     const [out1, out2] = snapshot.channels.slice(2);
     assert.equal(out1.name, 'Out1');
     assert.equal(out1.levelDb?.toFixed(3), '3.000');
@@ -308,7 +315,7 @@ for (const firmware of ['DSP204 V0104', 'DSP204 V0104P', 'DSP206 V0104', 'DSP206
     await assert.rejects(controller.setGain(4, -6), /read-only/i);
     await assert.rejects(controller.getPresets(), /read-only/i);
     assert.deepEqual(requests.map(request => [...request.subarray(3)]),
-      [[0x10], [0x13], ...gateBlocks.concat(crossoverBlocks).map(block => [0x27, block]), [0x40]]);
+      [[0x10], [0x13], ...gateBlocks.concat(crossoverBlocks, [3]).map(block => [0x27, block]), [0x40]]);
   });
 }
 
@@ -318,7 +325,6 @@ test('DSP408 V0104P reads USB crossover, dynamics and test tone with read-only c
   t.after(() => controller.disconnect());
   const snapshot = await controller.connect({ transport: 'usb', devicePath: '/dev/hidraw9' });
   assert.equal(snapshot.firmware, 'DSP408 V0104P');
-  assert.ok(snapshot.channels.every(channel => !Object.hasOwn(channel, 'linkGroup')));
   assert.ok(snapshot.channels.every(channel => channel.levelDb === -140 && !channel.gainWritable && !channel.muteWritable));
   assert.equal(snapshot.channels[11].panelLimit, false);
   await assert.rejects(controller.setGain(11, -6), /read-only/i);

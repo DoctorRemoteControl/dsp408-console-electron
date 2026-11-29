@@ -19,11 +19,16 @@ export function v0104pConfiguration(): Buffer {
     config[address + 4] = i + 1;
     config[address + 5] = 20 - i;
   });
+  const linkAddresses = [154, 294, 434, 574, 678, 782, 886, 990, 1094, 1198, 1302, 1406];
+  const linkMasks = [9, 2, 4, 0, 129, 2, 4, 8, 16, 32, 64, 0];
+  linkAddresses.forEach((address, i) => words(address, linkMasks[i]));
   return config;
 }
 
 export async function assertV0104pReadback(controller: DesktopController): Promise<void> {
   const { channels } = controller.getSnapshot();
+  assert.deepEqual(channels[3].linkGroup, { owner: 0, members: [0, 3] });
+  assert.deepEqual(channels[11].linkGroup, { owner: 4, members: [4, 11] });
   assert.deepEqual(channels.map(channel => channel.crossover?.hp.mode),
     ['bw6', 'bs6', 'bw12', 'bs12', 'lr12', 'bw18', 'bs18', 'bw24', 'bs24', 'lr24', 'bw30', 'bs30']);
   assert.ok(channels.every(channel => channel.crossover?.hp.writable === false && channel.crossover.lp.writable === false));

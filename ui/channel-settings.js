@@ -280,8 +280,8 @@ function renderPass(pass, settings, writeReady) {
 }
 
 function renderSettingsLinkGroup(channel) {
-  settingsLinkGroup.hidden = !["DSP408 V0104", "FIR408 V0113P", "FIR408 V0115P"].includes(snapshot.firmware) &&
-    !(snapshot.transport === "tcp" && compactClassicFirmwares.has(snapshot.firmware)) && !miniMeter();
+  settingsLinkGroup.hidden = !["DSP408 V0104", "DSP408 V0104P", "FIR408 V0113P", "FIR408 V0115P"].includes(snapshot.firmware) &&
+    !compactClassicFirmwares.has(snapshot.firmware) && !miniMeter();
   if (settingsLinkGroup.hidden) return;
 
   const group = channel?.linkGroup;

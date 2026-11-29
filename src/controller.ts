@@ -22,7 +22,7 @@ import {
   presetStoreRequest, readActivePresetName, readActivePresetSlot, readBlockReply, readBlockRequest,
   readChannelLinkGroups, readChannelNameRecord,
   readCompactOutputDynamicsRecord, readCompactPeqState, readCompressorRecord, readCrossoverRecord, readFirGeneratorRecord, readGateRecord, readLimiterRecord, readLinkWords, readMatrixRecord,
-  readPeqRecord, readPresetAvailability, supportsChannelLinkGroups,
+  readPeqRecord, readPresetAvailability,
   readPresetDirectoryName, requestCommand, requiredBlocks, requiredUsbBlocks, sameCrossoverCompanion, supportsCompactCrossover, supportsCompactMatrix, supportsCompactPeq, supportsCompactScalars,
   testToneBlock, testToneSineFrequency, timingLocation, trimNamePadding, type MatrixChange, type TestToneFirmware, type TimingField,
 } from './protocol.js';
@@ -891,14 +891,12 @@ export class DesktopController {
       const crossoverReadBlocks = firmware === DSP408_V0104P
         ? meterChannelIndexes(firmware).flatMap(index => crossoverBlocks(firmware, index))
         : compactCrossoverBlocks(firmware);
-      const linkBlocks = tcp && supportsCompactCrossover(firmware)
-        ? [0, FIRST_OUTPUT].flatMap(index => crossoverLinkAddresses(firmware, index)).map(address => Math.floor(address / BLOCK_SIZE))
-        : [];
+      const linkBlocks = channelLinkBlocks(firmware);
       const blocks = new Set([...classicMeterBlocks(firmware), ...crossoverReadBlocks, ...scalarBlocks, ...linkBlocks]);
       for (const block of blocks) {
         session.blocks.set(block, await this.readBlock(transport, firmware, block, Boolean(tcp)));
       }
-      if (linkBlocks.length) session.linkGroups = readChannelLinkGroups(firmware, session.blocks);
+      session.linkGroups = readChannelLinkGroups(firmware, session.blocks);
       this.loadCrossovers(session, firmware, session.blocks);
       return firmware;
     }
@@ -934,7 +932,7 @@ export class DesktopController {
   private loadChannelDetails(session: Session, firmware: Firmware, blocks: ReadonlyMap<number, Uint8Array>): void {
     session.timing = CHANNELS.map((_, index) => decodeChannelTiming(firmware, index, blocks));
     this.loadCrossovers(session, firmware, blocks);
-    if (supportsChannelLinkGroups(firmware)) session.linkGroups = readChannelLinkGroups(firmware, blocks);
+    session.linkGroups = readChannelLinkGroups(firmware, blocks);
     session.firModes = CHANNELS.map((_, index) => {
       const location = firModeLocation(firmware, index);
       return location ? decodeFirMode(blocks.get(location.block)?.[location.offset]) : undefined;
