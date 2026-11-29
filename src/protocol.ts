@@ -647,7 +647,12 @@ export function crossoverLinkAddresses(firmware: Firmware, channel: number): rea
     ? channelLinkAddresses(firmware, channel) : compactCrossoverLinkAddresses(firmware, channel);
 }
 
-function channelLinkAddresses(firmware: ChannelLinkFirmware, channel: number): readonly number[] {
+function channelLinkAddresses(firmware: Firmware, channel: number): readonly number[] {
+  if (isMiniFirmware(firmware)) {
+    const input = channel < FIRST_OUTPUT;
+    return Array.from({ length: 4 }, (_, i) => input ? 38 + 24 * i : 184 + 74 * i);
+  }
+  if (!supportsChannelLinkGroups(firmware)) return compactCrossoverLinkAddresses(firmware, channel);
   const gains = profileFor(firmware).gainAddresses;
   const bank = channel < FIRST_OUTPUT ? gains.slice(0, FIRST_OUTPUT) : gains.slice(FIRST_OUTPUT);
   // The 16-bit link word follows the gain, polarity and delay words.
@@ -689,9 +694,7 @@ export function readChannelLinkGroups(
 ): (ChannelLinkGroup | null)[] {
   const groups: (ChannelLinkGroup | null)[] = Array(CHANNEL_COUNT).fill(null);
   for (const first of [0, FIRST_OUTPUT]) {
-    const addresses = supportsChannelLinkGroups(firmware)
-      ? channelLinkAddresses(firmware, first) : compactCrossoverLinkAddresses(firmware, first);
-    const links = readLinkWords(addresses, blocks);
+    const links = readLinkWords(channelLinkAddresses(firmware, first), blocks);
     if (!validLinkBank(links)) continue;
     for (const [owner, mask] of links.entries()) {
       if (!mask) continue;

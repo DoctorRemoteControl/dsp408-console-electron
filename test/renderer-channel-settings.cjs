@@ -23,12 +23,14 @@ ipcMain.handle("dsp:mini-settings", () => {
   bytes.write("Rear", 334);
   bytes.writeUInt16LE(10, 342);
   bytes.writeUInt16LE(72, 404);
+  const outputGroup = { owner: 4, members: [4, 5, 7] };
   bytes.set([170, 0, 45, 1, 10, 11], 344);
   bytes.set([15, 12, 230, 3, 3, 0, 220, 0], 392);
   bytes.set([3, 0, 2, 0], 420);
   const result = decodeMiniSettings(bytes);
   snapshot = { ...snapshot, testTone: result.testTone,
-    channels: result.channels.map((item, index) => ({ ...item, index, name: names[index] })) };
+    channels: result.channels.map((item, index) => ({ ...item, index, name: names[index],
+      linkGroup: outputGroup.members.includes(index) ? outputGroup : independent(index) })) };
   return snapshot;
 });
 ipcMain.handle("dsp:test-tone", () => snapshot);
@@ -82,7 +84,7 @@ async function checkMini(language) {
   rows[3].querySelector("button").click();
   const tables = [...q("#mini-channel-details").querySelectorAll("table")];
   const result = {
-    outputs: rows.length, routing: [...tables[1].tBodies[0].rows[3].cells].map(cell => cell.textContent),
+    outputs: rows.length, link: q("#settings-link-group").innerText, routing: [...tables[1].tBodies[0].rows[3].cells].map(cell => cell.textContent),
     bands: tables[3].tBodies[0].rows.length, ratio: tables[2].textContent.includes("Limit"),
     filter: q("#settings-lp-form output").textContent, readOnly: q("#settings-hp-frequency").disabled,
     delay: q("#settings-delay-current").textContent, summary: tables[0].textContent, visibleEdits:
@@ -120,6 +122,7 @@ app.whenReady().then(async () => {
     snapshot = { ...snapshot, transport: "usb", firmware, channels: names.slice(0, 8).map((name, index) => ({name, index})) };
     const view = await window.webContents.executeJavaScript(`(${checkMini})("${language}")`);
     assert.equal(view.outputs, 4);
+    assert.match(view.link, /Out1.*Out2, Out4/);
     assert.equal(view.bands, 7);
     assert.equal(view.ratio && view.readOnly && view.toneReadOnly && view.storeHidden, true);
     assert.equal(view.visibleEdits, false);

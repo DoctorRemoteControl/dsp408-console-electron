@@ -67,7 +67,7 @@ the shared input signal and CLIP statuses independently and each output's
 combined compressor/limiter indicator. The output indicators use the ratio
 bytes captured at connection time. Opening **Channel settings** or using its
 refresh action reads all ten configuration blocks. Select a channel to inspect
-its name, gain, mute, polarity, input gate or output delay and compressor.
+its name, gain, mute, polarity, link group, input gate or output delay and compressor.
 The same view shows the 4×4 on/off routing matrix, output crossovers and
 seven PEQ bands per output with individual and global bypass. **Test tone**
 reads the saved input source and sine selector. **Presets** shows the live

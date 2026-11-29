@@ -218,6 +218,8 @@ for (const firmware of ['4x4MINI V010', '4x4MINIPRO V010'] as const) {
     config.set([5, 0, 9, 0, 2, 0, 180, 0], 98);
     config.set([15, 12, 230, 3, 3, 0, 220, 0], 392);
     config.set([3, 0, 2, 0], 420);
+    [5, 2, 0, 8].forEach((mask, i) => config.writeUInt16LE(mask, 38 + 24 * i));
+    [11, 0, 4, 0].forEach((mask, i) => config.writeUInt16LE(mask, 184 + 74 * i));
     const data = new Map(config.entries());
     const meter = Buffer.alloc(31);
     meter.set([1, 0, 28, 0x40]);
@@ -230,6 +232,8 @@ for (const firmware of ['4x4MINI V010', '4x4MINIPRO V010'] as const) {
     assert.deepEqual([channels[0].label, channels[0].gainDb, channels[0].muted, channels[0].polarityInverted, channels[0].delayMs],
       [' A? ', -20, true, true, null]);
     assert.deepEqual([channels[7].label, channels[7].gainDb, channels[7].delayMs, channels[7].muted], ['Rear', 0, 1.5, true]);
+    assert.deepEqual(channels[2].linkGroup, { owner: 0, members: [0, 2] });
+    assert.deepEqual(channels[7].linkGroup, { owner: 4, members: [4, 5, 7] });
     const out = channels[7].mini!;
     assert.equal(out.routingMask, 10);
     assert.equal(out.bands?.length, 7);
@@ -244,7 +248,11 @@ for (const firmware of ['4x4MINI V010', '4x4MINIPRO V010'] as const) {
     assert.deepEqual(channels[5].mini?.crossover?.lp, { frequencyHz: null, mode: 'unknown', frequencyRaw: 301, modeRaw: 11 });
     assert.equal((await controller.getTestTone()).testTone?.sineFrequencyHz, 31.5);
     data.set(334, 88);
-    assert.equal((await controller.getMiniSettings()).channels[7].label, 'Xear');
+    data.set(39, 1);  // A high bit invalidates the input bank only.
+    const refreshed = await controller.getMiniSettings();
+    assert.equal(refreshed.channels[7].label, 'Xear');
+    assert.ok(refreshed.channels.slice(0, 4).every(channel => channel.linkGroup === null));
+    assert.deepEqual(refreshed.channels[7].linkGroup, channels[7].linkGroup);
     const directory = await controller.getPresets();
     assert.deepEqual(directory.active, { slot: 30, name: ' Live' });
     assert.equal(directory.slots.length, 31);

@@ -504,6 +504,7 @@ export class DesktopController {
       const settings = decodeMiniSettings(config);
       session.blocks = blocks;
       session.miniChannels = settings.channels;
+      session.linkGroups = readChannelLinkGroups(session.firmware, blocks);
       session.testTone = settings.testTone;
       this.updateSnapshot(session, this.state.message);
       return this.state;
