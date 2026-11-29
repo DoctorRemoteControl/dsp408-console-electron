@@ -1,3 +1,5 @@
+import type { MiniPresetSimulation, MiniSimulationAction } from './mini-simulation.js';
+
 export type MiniFirmware = '4x4MINI V010' | '4x4MINIPRO V010';
 export type CompactClassicFirmware = `${'DSP204' | 'DSP206'} ${'V0104' | 'V0104P'}`;
 export type Firmware = 'DSP408 V0104' | 'DSP408 V0104P' | 'FIR408 V0113P' | 'FIR408 V0115P' | CompactClassicFirmware | MiniFirmware;
@@ -262,6 +264,7 @@ export interface Snapshot {
 }
 
 export interface DesktopApi {
+  miniSimulation(firmware: MiniFirmware, request: MiniSimulationAction): Promise<ReturnType<MiniPresetSimulation['read']>>;
   getSnapshot(): Promise<Snapshot>;
   listUsbDevices(): Promise<readonly UsbDevice[]>;
   connect(target: ConnectionTarget): Promise<Snapshot>;

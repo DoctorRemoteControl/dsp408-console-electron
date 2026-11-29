@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type { DesktopApi } from './types.js';
 
 const dsp408: DesktopApi = {
+  miniSimulation: (firmware, request) => ipcRenderer.invoke('dsp:mini-simulation', firmware, request),
   getSnapshot: () => ipcRenderer.invoke('dsp:snapshot'),
   listUsbDevices: () => ipcRenderer.invoke('dsp:usb-devices'),
   connect: target => ipcRenderer.invoke('dsp:connect', target),

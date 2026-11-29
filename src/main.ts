@@ -2,6 +2,8 @@ import { app, BrowserWindow, dialog, ipcMain, type IpcMainInvokeEvent } from 'el
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { MiniPresetSimulation, type MiniSimulationAction } from './mini-simulation.js';
+import type { MiniFirmware } from './types.js';
 import { DesktopController } from './controller.js';
 import { exportFirCoefficients } from './fir-export.js';
 import { listUsbDevices } from './usb-transport.js';
@@ -30,6 +32,13 @@ function requireAppWindow(event: IpcMainInvokeEvent): BrowserWindow {
 }
 
 function registerHandlers(): void {
+  const simulations = new Map<MiniFirmware, MiniPresetSimulation>();
+  ipcMain.handle('dsp:mini-simulation', (event, firmware: MiniFirmware, request: MiniSimulationAction) => {
+    requireAppWindow(event);
+    const simulation = simulations.get(firmware) ?? new MiniPresetSimulation(firmware);
+    simulations.set(firmware, simulation);
+    return simulation.apply(request);
+  });
   ipcMain.handle('dsp:snapshot', event => {
     requireAppWindow(event);
     return controller.getSnapshot();

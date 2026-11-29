@@ -2,6 +2,11 @@
 
 const messages = {
   en: {
+    miniSimulation: "Mini preset simulation",
+    miniSimulationNote: "Changes stay in this simulation until the app closes.",
+    miniSimulationMute: "Mute Out1",
+    miniSimulationName: "Up to 14 printable ASCII characters. An empty name is allowed.",
+    miniDirectoryName: "Directory name",
     meterWaiting: "Waiting for fresh levels …",
     language: "Language",
     connectionTitle: "Connection",
@@ -327,6 +332,11 @@ const messages = {
     panelLimitUnavailable: "LIMIT indicator status unavailable",
   },
   de: {
+    miniSimulation: "Mini-Preset-Simulation",
+    miniSimulationNote: "Änderungen bleiben bis zum Beenden der App in dieser Simulation.",
+    miniSimulationMute: "Out1 stummschalten",
+    miniSimulationName: "Bis zu 14 druckbare ASCII-Zeichen. Der Name darf leer bleiben.",
+    miniDirectoryName: "Verzeichnisname",
     meterWaiting: "Warte auf frische Pegel …",
     language: "Sprache",
     connectionTitle: "Verbindung",

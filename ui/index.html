@@ -103,6 +103,7 @@
       </div>
       <div class="connection-footer">
         <p id="status-message" class="status-message" role="status">Connect to a DSP on the local network.</p>
+        <button id="open-mini-simulation" data-icon="presets" type="button" aria-haspopup="dialog" hidden><span data-i18n="miniSimulation">Mini preset simulation</span></button>
         <button id="open-test-tone" data-icon="tone" type="button" aria-haspopup="dialog" hidden><span data-i18n="testToneTitle">Test tone</span></button>
         <button id="open-presets" data-icon="presets" type="button" aria-haspopup="dialog" hidden><span data-i18n="presetDirectory">Presets</span></button>
       </div>
@@ -429,6 +430,16 @@
         <button id="close-presets" data-icon="close" type="button" autofocus data-i18n-action="close" title="Close"></button>
       </div>
     </header>
+    <section id="mini-simulation" hidden>
+      <label for="mini-sim-firmware">Firmware</label>
+      <select id="mini-sim-firmware">
+        <option>4x4MINI V010</option>
+        <option>4x4MINIPRO V010</option>
+      </select>
+      <p data-i18n="miniSimulationNote">Changes stay in this simulation until the app closes.</p>
+      <label><input type="checkbox" id="mini-sim-mute"><span data-i18n="miniSimulationMute">Mute Out1</span></label>
+      <output id="mini-sim-readback"></output>
+    </section>
     <dl class="preset-summary">
       <dt data-i18n="activePreset">Active preset</dt>
       <dd id="preset-active-value">—</dd>

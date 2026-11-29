@@ -18,6 +18,28 @@ const presetOverwriteLabel = document.querySelector("#preset-overwrite-label");
 const presetOverwriteTarget = document.querySelector("#preset-overwrite-target");
 const presetStatus = document.querySelector("#preset-status");
 
+const simulationButton = document.querySelector("#open-mini-simulation");
+const simulationPanel = document.querySelector("#mini-simulation");
+const simulationFirmware = document.querySelector("#mini-sim-firmware");
+const simulationMute = document.querySelector("#mini-sim-mute");
+const simulationReadback = document.querySelector("#mini-sim-readback");
+let simulatingMini = false;
+let simulationData = null;
+let simulationResult = null;
+
+function offlineSimulationAvailable() {
+  return typeof api?.miniSimulation === "function" && !activeCommand &&
+    (snapshot.phase === "disconnected" || snapshot.phase === "error");
+}
+
+function readOnlyMiniDirectory() {
+  return !simulatingMini && miniMeter();
+}
+
+function presetEditable() {
+  return simulatingMini ? offlineSimulationAvailable() && !presetReading : canWrite();
+}
+
 let presetEpoch = 0;
 let presetSlots = null;
 let presetRows = new Map();
@@ -54,18 +76,18 @@ function resetPresetDirectory() {
 }
 
 function presetViewCurrent(epoch) {
-  return presetDialog.open && supportsPresets() && presetEpoch === epoch;
+  return presetDialog.open && (simulatingMini ? offlineSimulationAvailable() : supportsPresets()) && presetEpoch === epoch;
 }
 
 function makePresetRow(slot) {
   const row = document.createElement("tr");
   const heading = document.createElement("th");
   heading.scope = "row";
-  const button = document.createElement(miniMeter() ? "span" : "button");
+  const button = document.createElement(readOnlyMiniDirectory() ? "span" : "button");
   button.type = "button";
   button.dataset.presetSlot = String(slot);
   button.textContent = presetSlotLabel(slot);
-  if (!miniMeter()) button.addEventListener("click", () => selectPreset(slot));
+  if (!readOnlyMiniDirectory()) button.addEventListener("click", () => selectPreset(slot));
 
   const name = document.createElement("td");
   const state = document.createElement("td");
@@ -74,8 +96,10 @@ function makePresetRow(slot) {
   return { row, button, name, state };
 }
 
-async function loadPresetDirectory() {
-  if (!presetDialog.open || !supportsPresets() || activeCommand || readError || presetReading) return;
+async function loadPresetDirectory(action = { action: "read" }, keepSlot = null) {
+  const available = simulatingMini ? offlineSimulationAvailable() : supportsPresets() && !activeCommand && !readError;
+  if (!presetDialog.open || presetReading || !available) return;
+  const draft = action.action === "mute" ? presetStoreName.value : null;
   resetPresetDirectory();
   if (feedback?.preset) feedback = null;
   const epoch = presetEpoch;
@@ -83,12 +107,19 @@ async function loadPresetDirectory() {
   render();
 
   try {
-    const data = await api.getPresets();
+    const data = simulatingMini ? await api.miniSimulation(simulationFirmware.value, action) : await api.getPresets();
     if (!presetViewCurrent(epoch)) return;
     presetSlots = new Map(data.slots.map((slot) => [slot.slot, slot]));
     presetRows = new Map([...presetSlots.keys()].map((slot) => [slot, makePresetRow(slot)]));
     presetTableBody.replaceChildren(...[...presetRows.values()].map(({ row }) => row));
     presetReportedActive = data.active;
+    if (simulatingMini) {
+      simulationData = data;
+      simulationResult = ["store", "recall"].includes(action.action) ? action : null;
+      presetSelectedSlot = keepSlot;
+      resetPresetStoreDraft(presetSlots.get(keepSlot));
+      if (draft !== null) presetStoreName.value = draft;
+    }
   } catch (error) {
     if (presetViewCurrent(epoch)) presetReadError = errorMessage(error);
   } finally {
@@ -100,22 +131,25 @@ async function loadPresetDirectory() {
 }
 
 function presetName(slot) {
-  if (miniMeter()) return slot.name || "—";
+  if (miniMeter() && !simulatingMini) return slot.name || "—";
+  if (simulatingMini) return slot.name || (slot.occupied ? translate("presetUnnamed") : "—");
   if (!slot.occupied) return "—";
   return slot.name ?? translate("presetUnnamed");
 }
 
 function isPresetStoreTarget(slot) {
-  return Boolean(snapshot.transport === "tcp" && slot && slot.slot > 0 && typeof api?.storePreset === "function");
+  return Boolean(slot && slot.slot > 0 && (simulatingMini || (snapshot.transport === "tcp" && typeof api?.storePreset === "function")));
 }
 
 function validPresetStoreName(raw) {
+  if (simulatingMini) return raw.length <= 14 && !/[^\x20-\x7e]/.test(raw) ? raw.trimEnd() : null;
   if (raw.length < 1 || raw.length > 14 || /[^\x20-\x7e]/.test(raw) || !raw.trim()) return null;
   return raw.trimEnd();
 }
 
 function resetPresetStoreDraft(slot) {
-  presetStoreName.value = validPresetStoreName(slot?.name ?? "") ?? "";
+  const draft = simulatingMini && slot && !slot.occupied ? presetReportedActive?.name : slot?.name;
+  presetStoreName.value = validPresetStoreName(draft ?? "") ?? "";
   presetOverwriteApproval = null;
 }
 
@@ -144,7 +178,7 @@ function renderPresetDirectory() {
     row.dataset.selected = String(selected);
     setText(name, presetName(value));
     setText(state, translate(label));
-    if (miniMeter()) continue;
+    if (readOnlyMiniDirectory()) continue;
     button.disabled = Boolean(activeCommand) || !(value.occupied || isPresetStoreTarget(value));
     button.setAttribute("aria-label", value.occupied ? formatActivePreset({ slot, name: presetName(value) }) : presetSlotLabel(slot));
     button.setAttribute("aria-pressed", String(selected));
@@ -155,7 +189,7 @@ function renderPresetDirectory() {
 
 function renderPresetStore(selected) {
   const available = isPresetStoreTarget(selected);
-  const editable = available && canWrite();
+  const editable = available && presetEditable();
   const replace = available && selected.occupied;
   const approved = overwriteApproved(selected);
   const name = validPresetStoreName(presetStoreName.value);
@@ -181,6 +215,10 @@ function currentPresetStatus(status) {
   if (presetReading) return { tone: "pending", text: translate("presetReading") };
   if (activeCommand?.kind === "preset") return status;
   if (presetReadError) return { tone: "error", text: localizeDiagnostic(presetReadError, language) };
+  if (simulatingMini && simulationResult) {
+    return { tone: "success", text: translate(simulationResult.action === "store" ? "presetStoreVerified" : "presetVerified",
+      { preset: presetSlotLabel(simulationResult.slot) }) };
+  }
   if (feedback?.preset) return status;
   if (snapshot.awaitingFreshMeters) return { tone: "pending", text: translate("meterWaiting") };
   return null;
@@ -188,16 +226,29 @@ function currentPresetStatus(status) {
 
 function renderPresets(status) {
   const supported = supportsPresets();
+  simulationButton.hidden = !offlineSimulationAvailable();
+  simulationPanel.hidden = !simulatingMini;
   presetsButton.hidden = !supported;
   presetsButton.disabled = Boolean(activeCommand || readError);
-  if (!supported && presetDialog.open) closePresets();
+  if (!(simulatingMini ? offlineSimulationAvailable() : supported) && presetDialog.open) closePresets();
   if (!presetDialog.open) return;
 
+  const title = document.querySelector("#preset-title");
+  setText(title, translate(simulatingMini ? "miniSimulation" : "presetDirectory"));
+  setText(document.querySelector("#preset-store-hint"), translate(simulatingMini ? "miniSimulationName" : "presetStoreNameRules"));
+  setText(presetDirectory.querySelector("th:nth-child(2)"), translate(simulatingMini || miniMeter() ? "miniDirectoryName" : "presetName"));
+  simulationMute.disabled = simulationFirmware.disabled = presetReading;
+  if (simulatingMini && simulationData) {
+    const out = simulationData.channels[4];
+    simulationMute.checked = out.muted;
+    const tone = translate(testToneSourceKeys[simulationData.testTone.sourceRaw]);
+    setText(simulationReadback, `Out1 · ${out.gainDb.toLocaleString(language)} dB · ${out.delayMs.toLocaleString(language)} ms · ${tone}`);
+  }
   const selected = presetSlots?.get(presetSelectedSlot);
   presetRefresh.disabled = Boolean(activeCommand || readError || presetReading);
   presetDirectory.hidden = !presetSlots || Boolean(readError);
-  presetLoad.closest(".preset-confirmation").hidden = miniMeter();
-  presetLoad.disabled = !selected?.occupied || !canWrite() || typeof api.recallPreset !== "function";
+  presetLoad.closest(".preset-confirmation").hidden = readOnlyMiniDirectory();
+  presetLoad.disabled = !selected?.occupied || !presetEditable() || (!simulatingMini && typeof api.recallPreset !== "function");
   renderPresetStore(selected);
 
   if (!presetDirectory.hidden) renderPresetDirectory();
@@ -248,10 +299,14 @@ function confirmPresetResult(command, result) {
 }
 
 function recallSelectedPreset() {
-  if (!presetDialog.open || presetLoad.disabled || !canWrite() || !supportsPresets()) return;
+  if (!presetDialog.open || presetLoad.disabled || !presetEditable() || (!simulatingMini && !supportsPresets())) return;
   const selected = presetSlots?.get(presetSelectedSlot);
   if (!selected?.occupied) return;
 
+  if (simulatingMini) {
+    void loadPresetDirectory({ action: "recall", slot: selected.slot }, selected.slot);
+    return;
+  }
   const { slot, revision } = selected;
   const variables = { channel: presetSlotLabel(slot), preset: formatActivePreset(selected) };
   const command = { kind: "preset", action: "recall", slot, epoch: presetEpoch, label: "presetPending", failure: "presetFailed", variables };
@@ -260,12 +315,16 @@ function recallSelectedPreset() {
 
 function storeSelectedPreset(event) {
   event.preventDefault();
-  if (!presetDialog.open || presetStoreButton.disabled || !canWrite() || !supportsPresets()) return;
+  if (!presetDialog.open || presetStoreButton.disabled || !presetEditable() || (!simulatingMini && !supportsPresets())) return;
   const selected = presetSlots?.get(presetSelectedSlot);
   const name = validPresetStoreName(presetStoreName.value);
   if (!isPresetStoreTarget(selected) || name === null ||
     (selected.occupied && (!presetOverwrite.checked || !overwriteApproved(selected)))) return;
 
+  if (simulatingMini) {
+    void loadPresetDirectory({ action: "store", slot: selected.slot, name, overwriteRevision: presetOverwriteApproval?.revision ?? null }, selected.slot);
+    return;
+  }
   const { slot, revision, occupied } = selected;
   const variables = { channel: presetSlotLabel(slot), preset: formatActivePreset({ slot, name }) };
   const command = { kind: "preset", action: "store", slot, epoch: presetEpoch, label: "presetStorePending", failure: "presetStoreFailed", variables };
@@ -273,10 +332,26 @@ function storeSelectedPreset(event) {
 }
 
 function closePresets() {
+  simulatingMini = false;
+  simulationData = simulationResult = null;
   resetPresetDirectory();
   presetDialog.close();
 }
 
+simulationButton.addEventListener("click", () => {
+  if (!offlineSimulationAvailable()) return;
+  simulatingMini = true;
+  presetDialog.showModal();
+  void loadPresetDirectory();
+});
+simulationFirmware.addEventListener("change", () => {
+  if (!simulatingMini || presetReading) return;
+  simulationData = null;
+  void loadPresetDirectory();
+});
+simulationMute.addEventListener("change", () => {
+  if (simulatingMini) void loadPresetDirectory({ action: "mute", muted: simulationMute.checked }, presetSelectedSlot);
+});
 presetsButton.addEventListener("click", () => {
   if (!supportsPresets() || presetsButton.disabled) return;
   presetDialog.showModal();
@@ -295,7 +370,7 @@ presetLoad.addEventListener("click", recallSelectedPreset);
 presetStoreForm.addEventListener("submit", storeSelectedPreset);
 presetStoreName.addEventListener("input", () => render());
 presetOverwrite.addEventListener("change", () => {
-  if (presetOverwrite.disabled || !canWrite()) return;
+  if (presetOverwrite.disabled || !presetEditable()) return;
   const selected = presetSlots?.get(presetSelectedSlot);
   if (!selected?.occupied || !isPresetStoreTarget(selected)) return;
   presetOverwriteApproval = presetOverwrite.checked ? { slot: selected.slot, revision: selected.revision } : null;

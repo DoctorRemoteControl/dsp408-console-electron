@@ -74,6 +74,21 @@ reads the saved input source and sine selector. **Presets** shows the live
 configuration name separately from the directory names and availability for
 U01–U30, with F00 representing the factory slot.
 
+While disconnected, open **Mini preset simulation** and choose a firmware identity.
+The active slot and live name appear above the directory. F00 recalls factory
+settings. U01 and U30 start with distinct stored settings. Select an occupied
+slot to load it, or select any user slot to save. For an occupied destination,
+confirm the displayed slot and previous name. Blank names are allowed.
+Toggle **Mute Out1**, save to U02, load F00, then load U02 to compare the
+readback. Each model keeps its own simulated presets until the app closes.
+
+The embedded working image and three preset images come from offline runs of
+the original Mini V010 build `20230511A` and Mini Pro V010 build `20230106A`.
+Both produced the same bytes for these fixtures. Recall restores the first 420
+bytes and resets the test source, sine selector and output EQ bypass. Physical
+Mini USB connections provide read-only access.
+[Preset images](src/mini-preset-images.json) · [Desktop UI verification](test/renderer-mini-simulation.cjs)
+
 The interface supports English and German. The language control in the window
 remembers the selected language.
 
@@ -305,6 +320,7 @@ USB devices. Native Windows execution and USB hardware verification are pending.
 
 ```sh
 npm test
+xvfb-run -a npx electron test/renderer-mini-simulation.cjs
 ```
 
 The tests cover reference frames, firmware-specific decoding, simulated

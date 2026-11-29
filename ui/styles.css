@@ -1131,6 +1131,7 @@ meter[data-band="clip"]::-webkit-meter-optimum-value {
   margin-inline-end: auto;
 }
 
+#open-mini-simulation,
 #open-presets,
 #open-test-tone {
   margin-top: 0.5rem;
@@ -1143,6 +1144,20 @@ meter[data-band="clip"]::-webkit-meter-optimum-value {
 #preset-dialog[open] {
   display: flex;
   flex-direction: column;
+}
+
+#mini-simulation {
+  margin-top: .75rem;
+}
+
+#mini-simulation p {
+  color: var(--muted);
+  margin: .5rem 0;
+}
+
+#mini-sim-readback {
+  margin-inline-start: .75rem;
+  font-family: var(--mono);
 }
 
 .preset-actions {
