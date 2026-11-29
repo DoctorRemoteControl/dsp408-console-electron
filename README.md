@@ -12,7 +12,7 @@ it reads the stored parameter back from the DSP and shows the actual value.
 | DSP408 V0104 | Live meters, settings reads and supported edits | Live meters and settings reads |
 | FIR408 V0113P | Live meters, settings reads and supported edits | Live meters and settings reads |
 | DSP204 and DSP206 V0104 / V0104P | Live meters and checked gain, mute, delay, crossover, PEQ, routing matrix, input gate, output compressor, limiter and test tone edits | Live meters and crossover reads |
-| DSP408 V0104P | Live meters and read-only crossover, gate, compressor and limiter settings | Live meters and read-only crossover, gate, compressor and limiter settings |
+| DSP408 V0104P | Live meters and read-only crossover, gate, compressor, limiter and test tone settings | Live meters and read-only crossover, gate, compressor, limiter and test tone settings |
 | `4x4MINI V010` and `4x4MINIPRO V010` | — | Live meters |
 
 The Linux USB write exception is FIR408 V0113P Out8 gain.
@@ -50,12 +50,14 @@ A source-only edit retains the current selector. **Analog input** restores
 the input path and resets an invalid selector to 20 Hz. Choosing a sine
 frequency explicitly sets both source and selector. The app verifies both
 stored values after the DSP acknowledgment and closes the connection if
-it cannot confirm them. Test tone control requires Ethernet.
+it cannot confirm them. Editing the test tone on DSP204 and DSP206 requires
+Ethernet.
 
 DSP408 V0104P shows high-pass and low-pass settings for InA–InD and
 Out1–Out8 in **Channel settings**. **Input gates**, **Output compressors** and
-**Limiters** read the stored dynamics settings on demand. On both Ethernet and
-USB HID, all DSP408 V0104P settings are read-only.
+**Limiters** read the stored dynamics settings on demand. **Test tone** shows
+the global source and stored sine frequency. **Refresh** reads both values
+again. On both Ethernet and USB HID, all DSP408 V0104P settings are read-only.
 
 The Mini and Mini Pro firmware IDs `4x4MINI V010` and `4x4MINIPRO V010`
 open a USB meter-only view with four inputs and four outputs. The view shows

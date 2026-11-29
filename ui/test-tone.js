@@ -6,6 +6,7 @@ const testToneClose = document.querySelector("#close-test-tone");
 const testToneRefresh = document.querySelector("#test-tone-refresh");
 const testToneStatus = document.querySelector("#test-tone-status");
 const testToneCurrent = document.querySelector("#test-tone-current");
+const testToneReadOnly = document.querySelector("#test-tone-read-only");
 const testToneForm = document.querySelector("#test-tone-form");
 const testToneSource = document.querySelector("#test-tone-source");
 const testToneSelector = document.querySelector("#test-tone-sine");
@@ -16,8 +17,12 @@ let testToneDraftSelector = null;
 let testToneOptionLanguage;
 
 function supportsTestTone() {
-  return snapshot.phase === "connected" && snapshot.transport === "tcp" &&
-    compactClassicFirmwares.has(snapshot.firmware) && typeof api?.getTestTone === "function" &&
+  return snapshot.phase === "connected" && typeof api?.getTestTone === "function" &&
+    (classicSettingsReadOnly() || canEditTestTone());
+}
+
+function canEditTestTone() {
+  return snapshot.transport === "tcp" && compactClassicFirmwares.has(snapshot.firmware) &&
     typeof api?.setTestToneSource === "function" && typeof api?.setTestToneSine === "function";
 }
 
@@ -65,23 +70,29 @@ function renderTestTone(status) {
 
   const operation = activeCommand?.kind === "testTone";
   const tone = !readError && !operation ? snapshot.testTone : null;
+  const editable = canEditTestTone();
   testToneRefresh.disabled = !ready;
-  testToneCurrent.hidden = testToneForm.hidden = !tone;
+  testToneReadOnly.hidden = editable;
+  testToneCurrent.hidden = !tone;
+  testToneForm.hidden = !tone || !editable;
   if (tone) {
-    if (testToneOptionLanguage !== language) localizeTestToneOptions(tone.sineFrequenciesHz);
     const sourceKey = testToneSourceKeys[tone.sourceRaw];
     const currentSource = sourceKey ? translate(sourceKey) : translate("testToneInvalidRaw", { value: tone.sourceRaw });
     const currentFrequency = tone.sineFrequencyHz === null
       ? translate("testToneInvalidRaw", { value: tone.sineSelectorRaw }) : showTestToneFrequency(tone.sineFrequencyHz);
     setText(testToneCurrent, translate("testToneCurrent", { source: currentSource, frequency: currentFrequency }));
+  } else {
+    setText(testToneCurrent, "");
+  }
+
+  if (tone && editable) {
+    if (testToneOptionLanguage !== language) localizeTestToneOptions(tone.sineFrequenciesHz);
     const { source, selector, canApply } = testToneChange(tone);
     setSettingsField(testToneSource, source === null ? "" : String(source), testToneDraftSource !== null);
     setSettingsField(testToneSelector, selector === null ? "" : String(selector), testToneDraftSelector !== null);
     testToneSource.disabled = !ready;
     testToneSelector.disabled = !ready || source !== 3;
     testToneApply.disabled = !ready || !canApply;
-  } else {
-    setText(testToneCurrent, "");
   }
 
   let message = null;
@@ -89,7 +100,7 @@ function renderTestTone(status) {
     message = status;
   } else if (snapshot.awaitingFreshMeters) {
     message = { tone: "pending", text: translate("meterWaiting") };
-  } else if (tone?.sineFrequencyHz === null) {
+  } else if (editable && tone?.sineFrequencyHz === null) {
     message = { tone: "error", text: translate("testToneInvalidFrequencyHelp") };
   }
   testToneStatus.hidden = !message;
@@ -123,7 +134,7 @@ testToneSelector.addEventListener("change", () => {
 testToneForm.addEventListener("submit", event => {
   event.preventDefault();
   const tone = snapshot.testTone;
-  if (!testToneDialog.open || !testToneReady() || !tone) return;
+  if (!testToneDialog.open || !testToneReady() || !canEditTestTone() || !tone) return;
   const { source, selector, explicitSine, canApply } = testToneChange(tone);
   if (!canApply) return;
   void runCommand({ kind: "testTone", action: "write", label: "testTonePending" },

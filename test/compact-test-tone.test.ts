@@ -136,17 +136,19 @@ for (const anomaly of [
   });
 }
 
-test('the test-tone workflow refuses other firmware over LAN', async t => {
-  const peer = await simulatedDsp('DSP408 V0104P');
-  const controller = new DesktopController();
-  t.after(async () => { controller.disconnect(); await peer.close(); });
-  await controller.connect(peer.target);
-  assert.equal(controller.getSnapshot().testTone, null);
-  await assert.rejects(controller.getTestTone(), /read-only|only available|requires/i);
-  await assert.rejects(controller.setTestToneSource(1), /read-only|only available|requires/i);
-  await assert.rejects(controller.setTestToneSine(3), /read-only|only available|requires/i);
-  assert.ok(peer.requests.every(request => request[3] !== 0x39));
-});
+for (const firmware of ['DSP408 V0104', 'FIR408 V0113P'] as const) {
+  test(`${firmware} has no test-tone read or write on LAN`, async t => {
+    const peer = await simulatedDsp(firmware);
+    const controller = new DesktopController();
+    t.after(async () => { controller.disconnect(); await peer.close(); });
+    await controller.connect(peer.target);
+    assert.equal(controller.getSnapshot().testTone, null);
+    await assert.rejects(controller.getTestTone(), /requires/i);
+    await assert.rejects(controller.setTestToneSource(1), /requires/i);
+    await assert.rejects(controller.setTestToneSine(3), /requires/i);
+    assert.ok(peer.requests.every(request => request[3] !== 0x39));
+  });
+}
 
 test('the test-tone workflow refuses compact firmware over USB', async t => {
   const firmware = 'DSP204 V0104P';

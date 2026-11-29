@@ -124,6 +124,7 @@ const TEST_TONE_SINE_FREQUENCIES_HZ: readonly number[] = Object.freeze([
 ]);
 
 type MeterOnlyFirmware = typeof DSP408_V0104P | CompactClassicFirmware | MiniFirmware;
+export type TestToneFirmware = typeof DSP408_V0104P | CompactClassicFirmware;
 type CompactMeterProfile = Pick<Profile, 'blockCount' | 'lastBlockSize'> & { channels: readonly number[] };
 
 const DSP204_METERS: CompactMeterProfile = { blockCount: 15, lastBlockSize: 24, channels: [0, 1, 4, 5, 6, 7] };
@@ -310,17 +311,21 @@ export function readBlockReply(payload: Uint8Array, firmware: Firmware, block: n
   return Buffer.from(payload.subarray(5));
 }
 
-export function compactTestToneBlock(firmware: CompactClassicFirmware): number {
-  return COMPACT_METERS[firmware].blockCount - 1;
+function testToneGeometry(firmware: TestToneFirmware): Pick<Profile, 'blockCount' | 'lastBlockSize'> {
+  return firmware === DSP408_V0104P ? CLASSIC_PROFILE : COMPACT_METERS[firmware];
+}
+
+export function testToneBlock(firmware: TestToneFirmware): number {
+  return testToneGeometry(firmware).blockCount - 1;
 }
 
 export function testToneSineFrequency(selector: number): number | null {
   return Number.isInteger(selector) ? TEST_TONE_SINE_FREQUENCIES_HZ[selector] ?? null : null;
 }
 
-export function decodeCompactTestTone(firmware: CompactClassicFirmware, data: Buffer): TestToneState {
+export function decodeTestTone(firmware: TestToneFirmware, data: Buffer): TestToneState {
   // The source and selector follow the PEQ masks in the short, addressed final block.
-  const { lastBlockSize } = COMPACT_METERS[firmware];
+  const { lastBlockSize } = testToneGeometry(firmware);
   if (data.length !== lastBlockSize) throw new Error('Invalid DSP test-tone block size.');
   const sourceRaw = data.readUInt16LE(lastBlockSize - 12);
   const sineSelectorRaw = data.readUInt16LE(lastBlockSize - 10);

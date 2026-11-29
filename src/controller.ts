@@ -5,7 +5,7 @@ import {
   compressorRecordSize, compressorWrite, configurationBlockCount,
   crossoverBlocks, crossoverRecordSize, crossoverWrite, decodeActivePresetName,
   compactCrossoverBlocks, compactCrossoverLinkAddresses, compactCrossoverUnlinked, compactScalarBlocks,
-  compactScalarOperation, compactTestToneBlock, COMPACT_OUTPUT_DYNAMICS_SIZE, decodeCompactScalars, decodeCompactTestTone,
+  compactScalarOperation, COMPACT_OUTPUT_DYNAMICS_SIZE, decodeCompactScalars, decodeTestTone,
   type CompactScalar, decodeChannelSettings, decodeChannelTiming, decodeCompressorRecord, decodeCrossoverPair, decodeFirGeneratorRecord,
   decodeFirMode, decodeFirWindow, decodeGateRecord, DSP408_V0104P,
   decodeLimiterRecord, decodeMatrixRow, decodeMeters, decodeName, decodePeqRecord, delayWrite, encodeCompressorRecord,
@@ -21,7 +21,7 @@ import {
   readCompactCrossoverLinks, readCompactOutputDynamicsRecord, readCompactPeqState, readCompressorRecord, readCrossoverRecord, readFirGeneratorRecord, readGateRecord, readLimiterRecord, readMatrixRecord,
   readPeqRecord, readPresetAvailability,
   readPresetDirectoryName, requestCommand, requiredBlocks, requiredUsbBlocks, sameCrossoverCompanion, supportsCompactCrossover, supportsCompactMatrix, supportsCompactPeq, supportsCompactScalars,
-  testToneSineFrequency, timingLocation, trimNamePadding, type MatrixChange, type TimingField,
+  testToneBlock, testToneSineFrequency, timingLocation, trimNamePadding, type MatrixChange, type TestToneFirmware, type TimingField,
 } from './protocol.js';
 import { ResponseTimeout, TcpTransport } from './transport.js';
 import { isUsbDevicePath, UsbTransport } from './usb-transport.js';
@@ -76,7 +76,8 @@ type Session = {
 
 type ReadySession = Session & { transport: DspTransport; firmware: Firmware };
 type LanSession = ReadySession & { transport: TcpTransport };
-type TestToneSession = LanSession & { firmware: CompactClassicFirmware };
+type TestToneSession = ReadySession & { firmware: TestToneFirmware };
+type TestToneWriteSession = LanSession & { firmware: CompactClassicFirmware };
 
 type UsbOpener = (path: string, signal: AbortSignal) => Promise<DspTransport>;
 
@@ -1170,12 +1171,12 @@ export class DesktopController {
   }
 
   private async readTestTone(session: TestToneSession): Promise<TestToneState> {
-    const block = compactTestToneBlock(session.firmware);
+    const block = testToneBlock(session.firmware);
     const bytes = await this.readBlock(session.transport, session.firmware, block);
-    return decodeCompactTestTone(session.firmware, bytes);
+    return decodeTestTone(session.firmware, bytes);
   }
 
-  private async applyTestTone(session: TestToneSession, source: TestToneSource, explicitSelector?: number): Promise<Snapshot> {
+  private async applyTestTone(session: TestToneWriteSession, source: TestToneSource, explicitSelector?: number): Promise<Snapshot> {
     return this.enqueue(session, async () => {
       let selector = explicitSelector;
       if (selector === undefined) {
@@ -1363,8 +1364,8 @@ export class DesktopController {
       (compact === 'peq' && supportsCompactPeq(session.firmware)) ||
       (compact === 'matrix' && supportsCompactMatrix(session.firmware)) ||
       ((compact === 'dynamics' || compact === 'testTone') && isCompactClassicFirmware(session.firmware)));
-    const classicDynamicsRead = !forWrite && compact === 'dynamics' && session.firmware === DSP408_V0104P;
-    if (isMeterOnlyFirmware(session.firmware) && !compactLan && !classicDynamicsRead) {
+    const classicRead = !forWrite && session.firmware === DSP408_V0104P && (compact === 'dynamics' || compact === 'testTone');
+    if (isMeterOnlyFirmware(session.firmware) && !compactLan && !classicRead) {
       throw new Error(`${session.firmware} meters are read-only.`);
     }
     if (forWrite && session.presetChange) throw new Error(`Wait for the preset ${session.presetChange} before changing settings.`);
@@ -1380,10 +1381,13 @@ export class DesktopController {
     return session as LanSession;
   }
 
+  private testToneSession(forWrite: true): TestToneWriteSession;
+  private testToneSession(forWrite: false): TestToneSession;
   private testToneSession(forWrite: boolean): TestToneSession {
-    const session = this.lanSession(forWrite, 'testTone');
-    if (!isCompactClassicFirmware(session.firmware)) {
-      throw new Error('Test tone requires a supported compact DSP LAN connection.');
+    const session = forWrite ? this.lanSession(true, 'testTone') : this.readySession(false, 'testTone');
+    if (!isCompactClassicFirmware(session.firmware) && (forWrite || session.firmware !== DSP408_V0104P)) {
+      throw new Error(forWrite ? 'Test tone requires a supported compact DSP LAN connection.'
+        : 'Reading test tone requires DSP408 V0104P or a supported compact DSP LAN connection.');
     }
     return session as TestToneSession;
   }

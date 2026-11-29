@@ -218,7 +218,7 @@ test('DSP408 V0104P reads LAN crossover and dynamics and emits only read command
   await assert.rejects(controller.recallPreset(1, ''), /read-only/i);
   await assert.rejects(controller.getMatrix(), /read-only/i);
   await assert.rejects(controller.getPeq(11), /read-only/i);
-  await assert.rejects(controller.getTestTone(), /read-only/i);
+  await assert.rejects(controller.setTestToneSource(0), /read-only/i);
   await assertV0104pReadback(controller);
   await waitFor(() => peer.requests.filter(request => request[3] === 0x40).length >= 2, 'second meter poll');
   assert.deepEqual(peer.requests.filter(request => request[3] !== 0x40).map(request => [...request.subarray(3)]),

@@ -117,11 +117,14 @@ for (const firmware of ['DSP408 V0104', 'FIR408 V0113P'] as const) {
     await assert.rejects(controller.setDelay(11, 1), /LAN connection/);
     await assert.rejects(controller.setPolarity(11, true), /LAN connection/);
     await assert.rejects(controller.setCrossover(11, 'hp', 80, 'lr24', '0000000000000000'), /LAN connection/);
+    await assert.rejects(controller.getTestTone(), /LAN connection/);
+    await assert.rejects(controller.setTestToneSource(0), /LAN connection/);
+    await assert.rejects(controller.setTestToneSine(17), /LAN connection/);
     const beforeName = requests.length;
     await assert.rejects(controller.setChannelName(11, 'Mixer', '0000000000000000'), /LAN connection/);
     await assert.rejects(controller.setFirMode(11, 'fir', 'iir'), /LAN connection/);
     assert.equal(requests.length, beforeName);
-    assert.ok(requests.every(request => ![0x31, 0x32, 0x34, 0x35, 0x36, 0x38, 0x3d].includes(request[3])));
+    assert.ok(requests.every(request => ![0x31, 0x32, 0x34, 0x35, 0x36, 0x38, 0x39, 0x3d].includes(request[3])));
 
     if (firmware === 'FIR408 V0113P') {
       const result = await controller.setGain(11, -6);
@@ -221,7 +224,7 @@ for (const firmware of ['DSP204 V0104', 'DSP204 V0104P', 'DSP206 V0104', 'DSP206
   });
 }
 
-test('DSP408 V0104P reads USB crossover and dynamics and emits only read commands', async t => {
+test('DSP408 V0104P reads USB crossover, dynamics and test tone with read-only commands', async t => {
   const configuration = new Map(v0104pConfiguration().entries());
   const { controller, requests } = simulatedUsb('DSP408 V0104P', 'normal', '/dev/hidraw9', true, configuration);
   t.after(() => controller.disconnect());
@@ -232,6 +235,19 @@ test('DSP408 V0104P reads USB crossover and dynamics and emits only read command
   await assert.rejects(controller.setGain(11, -6), /read-only/i);
   await assert.rejects(controller.getPeq(11), /read-only/i);
   await assertV0104pReadback(controller);
+  const beforeTone = requests.length;
+  configuration.set(1436, 2);
+  configuration.set(1438, 17);
+  const tone = (await controller.getTestTone()).testTone;
+  assert.equal(tone?.sourceRaw, 2);
+  assert.equal(tone?.sineSelectorRaw, 17);
+  assert.equal(tone?.sineFrequencyHz, 1000);
+  for (const source of [0, 1, 2, 3] as const) {
+    await assert.rejects(controller.setTestToneSource(source), /read-only/i);
+  }
+  await assert.rejects(controller.setTestToneSine(17), /read-only/i);
+  assert.deepEqual(requests.slice(beforeTone).filter(request => request[3] !== 0x40).map(request => [...request]),
+    [[0, 1, 2, 0x27, 0x1c]]);
   assert.ok(requests.every(request => [0x10, 0x13, 0x27, 0x40].includes(request[3])));
 });
 
