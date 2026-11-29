@@ -1,6 +1,6 @@
 export type MiniFirmware = '4x4MINI V010' | '4x4MINIPRO V010';
 export type CompactClassicFirmware = `${'DSP204' | 'DSP206'} ${'V0104' | 'V0104P'}`;
-export type Firmware = 'DSP408 V0104' | 'DSP408 V0104P' | 'FIR408 V0113P' | CompactClassicFirmware | MiniFirmware;
+export type Firmware = 'DSP408 V0104' | 'DSP408 V0104P' | 'FIR408 V0113P' | 'FIR408 V0115P' | CompactClassicFirmware | MiniFirmware;
 
 export type TestToneSource = 0 | 1 | 2 | 3;
 

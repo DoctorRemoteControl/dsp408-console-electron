@@ -166,8 +166,13 @@ function classicSettingsReadOnly(source = snapshot) {
   return source.firmware === "DSP408 V0104P";
 }
 
+function firLinkSettingsReadOnly(source = snapshot) {
+  return source.firmware === "FIR408 V0115P";
+}
+
 function meterOnly(source = snapshot) {
-  return classicSettingsReadOnly(source) || compactClassicFirmwares.has(source.firmware) || miniMeter(source);
+  return classicSettingsReadOnly(source) || firLinkSettingsReadOnly(source) ||
+    compactClassicFirmwares.has(source.firmware) || miniMeter(source);
 }
 
 function settingsAvailable(source = snapshot) {
@@ -378,7 +383,8 @@ function render() {
     const compactLan = snapshot.transport === "tcp" && compactClassicFirmwares.has(snapshot.firmware)
       && snapshot.channels.some(channel => channel.crossover);
     const key = miniMeter() ? "miniSettingsReadOnly" : classicSettingsReadOnly() ? "meterReadOnlySettings" : compactScalarControls() ? "meterCompactControls"
-      : compactLan ? "meterCrossover" : meterOnly() ? "meterOnly" : snapshotChannel(11)?.gainWritable ? "usbFirGainOnly" : "usbReadOnly";
+      : compactLan ? "meterCrossover" : firLinkSettingsReadOnly() ? "settingsReadOnly"
+      : meterOnly() ? "meterOnly" : snapshotChannel(11)?.gainWritable ? "usbFirGainOnly" : "usbReadOnly";
     setText(usbCapability, translate(key));
   }
   const writeReady = canWrite();

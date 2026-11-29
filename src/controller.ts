@@ -1,7 +1,7 @@
 import { decodeMiniSettings, miniName, type MiniChannelReadback } from './mini-settings.js';
 import { isIP } from 'node:net';
 import {
-  BLOCK_SIZE, canWriteFirGenerator, CHANNEL_LABEL_SIZE, channelNameBlocks, channelNameWrite,
+  BLOCK_SIZE, canWriteFirGenerator, CHANNEL_LABEL_SIZE, channelLinkBlocks, channelNameBlocks, channelNameWrite,
   classicMeterBlocks, decodeMiniMeters, meterChannelIndexes, MINI_METER_BLOCKS, compressorBlocks, compressorChannels,
   compressorRecordSize, compressorWrite, configurationBlockCount,
   crossoverBlocks, crossoverLinkAddresses, crossoverRecordSize, crossoverWrite, decodeActivePresetName,
@@ -11,16 +11,18 @@ import {
   decodeFirMode, decodeFirWindow, decodeGateRecord, DSP408_V0104P,
   decodeLimiterRecord, decodeMatrixRow, decodeMeters, decodeName, decodePeqRecord, delayWrite, encodeCompressorRecord,
   encodeCrossoverTarget, encodeFirGeneratorTarget, expectedCompactPeqState, encodeFirMode, encodeGateRecord, encodeLimiterRecord, encodePeqTarget,
-  encodePresetName, FIR_EXPORT_TAPS, FIR_GENERATOR_RECORD_SIZE, FIR_WINDOW_TAPS, firGeneratorBlocks, firGeneratorWrite,
+  encodePresetName, FIR_EXPORT_TAPS, FIR_GENERATOR_RECORD_SIZE, FIR_LINK_READ_ONLY_FIRMWARE, FIR_WINDOW_TAPS,
+  firGeneratorBlocks, firGeneratorWrite,
   firModeLocation, firWindowRequest, gainWrite,
   gateBlocks, gateChannels, GATE_RECORD_SIZE,
   identifyFirmware, isAck, isCompactClassicFirmware, isFirWindowReply, isMeterOnlyFirmware, isMiniFirmware, isPresetNameAck, isReply, isUnlinkedChannel, limiterBlocks,
   limiterRecordSize, matrixBlocks, matrixGainWrite, matrixOutputIndices,
   matrixRouteWrite, muteWrite,
   parameterBlock, peqBandCount, peqBlocks, peqWrite, polarityWrite, presetRecallRequest, presetSlotCount,
-  presetStoreRequest, readActivePresetName, readActivePresetSlot, readBlockReply, readBlockRequest, readChannelNameRecord,
+  presetStoreRequest, readActivePresetName, readActivePresetSlot, readBlockReply, readBlockRequest,
+  readChannelLinkGroups, readChannelNameRecord,
   readCompactOutputDynamicsRecord, readCompactPeqState, readCompressorRecord, readCrossoverRecord, readFirGeneratorRecord, readGateRecord, readLimiterRecord, readLinkWords, readMatrixRecord,
-  readPeqRecord, readPresetAvailability, readCrossoverLinkGroups,
+  readPeqRecord, readPresetAvailability, supportsChannelLinkGroups,
   readPresetDirectoryName, requestCommand, requiredBlocks, requiredUsbBlocks, sameCrossoverCompanion, supportsCompactCrossover, supportsCompactMatrix, supportsCompactPeq, supportsCompactScalars,
   testToneBlock, testToneSineFrequency, timingLocation, trimNamePadding, type MatrixChange, type TestToneFirmware, type TimingField,
 } from './protocol.js';
@@ -876,6 +878,13 @@ export class DesktopController {
       }
       return firmware;
     }
+    if (firmware === FIR_LINK_READ_ONLY_FIRMWARE) {
+      for (const block of channelLinkBlocks(firmware)) {
+        session.blocks.set(block, await this.readBlock(transport, firmware, block, Boolean(tcp)));
+      }
+      session.linkGroups = readChannelLinkGroups(firmware, session.blocks);
+      return firmware;
+    }
     if (isMeterOnlyFirmware(firmware)) {
       const scalarBlocks = tcp && supportsCompactScalars(firmware) ? compactScalarBlocks(firmware) : [];
       const crossoverReadBlocks = firmware === DSP408_V0104P
@@ -888,7 +897,7 @@ export class DesktopController {
       for (const block of blocks) {
         session.blocks.set(block, await this.readBlock(transport, firmware, block, Boolean(tcp)));
       }
-      if (linkBlocks.length) session.linkGroups = readCrossoverLinkGroups(firmware, session.blocks);
+      if (linkBlocks.length) session.linkGroups = readChannelLinkGroups(firmware, session.blocks);
       this.loadCrossovers(session, firmware, session.blocks);
       return firmware;
     }
@@ -924,7 +933,7 @@ export class DesktopController {
   private loadChannelDetails(session: Session, firmware: Firmware, blocks: ReadonlyMap<number, Uint8Array>): void {
     session.timing = CHANNELS.map((_, index) => decodeChannelTiming(firmware, index, blocks));
     this.loadCrossovers(session, firmware, blocks);
-    if (firmware === 'DSP408 V0104') session.linkGroups = readCrossoverLinkGroups(firmware, blocks);
+    if (supportsChannelLinkGroups(firmware)) session.linkGroups = readChannelLinkGroups(firmware, blocks);
     session.firModes = CHANNELS.map((_, index) => {
       const location = firModeLocation(firmware, index);
       return location ? decodeFirMode(blocks.get(location.block)?.[location.offset]) : undefined;
@@ -1158,7 +1167,7 @@ export class DesktopController {
     if (!record) throw new Error('Invalid DSP crossover readback.');
     if (linkAddresses.length) {
       for (const [block, bytes] of data) session.blocks.set(block, bytes);
-      session.linkGroups = readCrossoverLinkGroups(session.firmware, session.blocks);
+      session.linkGroups = readChannelLinkGroups(session.firmware, session.blocks);
     }
     return { record, links: readLinkWords(linkAddresses, data) };
   }
