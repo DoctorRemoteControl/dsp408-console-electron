@@ -109,6 +109,10 @@ function registerHandlers(): void {
     requireAppWindow(event);
     return controller.storePreset(slot, name, revision, overwrite);
   });
+  ipcMain.handle('dsp:mini-settings', event => {
+    requireAppWindow(event);
+    return controller.getMiniSettings();
+  });
   ipcMain.handle('dsp:test-tone', event => {
     requireAppWindow(event);
     return controller.getTestTone();

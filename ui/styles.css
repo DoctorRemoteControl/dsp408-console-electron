@@ -1494,3 +1494,12 @@ meter[data-band="clip"]::-webkit-meter-optimum-value {
 #test-tone-form[hidden] {
   display: none;
 }
+
+.settings-table-wrap { overflow-x: auto; margin-block: .75rem; }
+.settings-table-wrap summary { cursor: pointer; font-weight: 600; }
+.settings-table { width: 100%; border-collapse: collapse; margin-block: .5rem; }
+.settings-table :is(th, td) { text-align: left; padding: .3rem .4rem; border-bottom: 1px solid var(--line); }
+.settings-table button[aria-pressed="true"] { font-weight: 700; text-decoration: underline; }
+#preset-dialog .preset-confirmation[hidden] { display: none; }
+.settings-table caption { text-align: left; font-weight: 600; margin-block-end: .25rem; }
+#mini-channel-details td { white-space: pre-wrap; }

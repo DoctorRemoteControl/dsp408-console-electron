@@ -1,6 +1,6 @@
 import { constants } from 'node:fs';
 import fs from 'node:fs/promises';
-import { encodeFrame, FrameDecoder, isAck, isReply } from './protocol.js';
+import { encodeFrame, FrameDecoder, isAck, isMiniFirmware, isReply } from './protocol.js';
 import type { DspTransport, UsbDevice } from './types.js';
 import { isWindowsUsbSelector, listWindowsUsbDevices, openWindowsHid } from './windows-hid.js';
 
@@ -125,7 +125,7 @@ function decodeReport(report: Buffer): Buffer | undefined {
   return new FrameDecoder().push(report.subarray(0, frameLength))[0];
 }
 
-function validateRequest(command: Buffer): void {
+function validateRequest(command: Buffer, miniConfirmed: boolean): void {
   if (command.length < 4 || command[0] !== 0 || command[1] !== 1 || command[2] !== command.length - 3) {
     throw new Error('Invalid DSP USB request.');
   }
@@ -135,6 +135,13 @@ function validateRequest(command: Buffer): void {
     case 0x2c:
     case 0x40:
       if (command.length === 4) return;
+      break;
+    case 0x14:
+    case 0x22:
+      if (miniConfirmed && command.length === 4) return;
+      break;
+    case 0x29:
+      if (miniConfirmed && command.length === 5 && command[4] < 30) return;
       break;
     case 0x27:
       if (command.length === 5 && command[4] <= 0x1f) return;
@@ -162,6 +169,7 @@ export class UsbTransport implements DspTransport {
   private pending: PendingRequest | undefined;
   private io = Promise.resolve();
   private gainFirmwareConfirmed = false;
+  private miniConfirmed = false;
   private onClosing: ((closed: Promise<void>) => void) | undefined;
 
   constructor(
@@ -282,7 +290,7 @@ export class UsbTransport implements DspTransport {
       throw new RangeError('Invalid DSP USB response timeout.');
     }
     const command = Buffer.from(payload);
-    validateRequest(command);
+    validateRequest(command, this.miniConfirmed);
     if (command[3] === 0x34 && !this.gainFirmwareConfirmed) {
       throw new Error(this.gainWritesSupported
         ? 'USB Out8 gain requires a confirmed FIR408 V0113P identity.'
@@ -312,7 +320,10 @@ export class UsbTransport implements DspTransport {
       this.io = this.io.then(async () => {
         if (this.pending !== pending) return;
         try {
-          if (command[3] === 0x10 || command[3] === 0x13) this.gainFirmwareConfirmed = false;
+          if (command[3] === 0x10 || command[3] === 0x13) {
+            this.gainFirmwareConfirmed = false;
+            this.miniConfirmed = false;
+          }
           if (await this.handle.write([...out]) !== OUTPUT_SIZE) throw new Error('Incomplete DSP USB report write.');
           pending.writeComplete = true;
           while (this.pending === pending) {
@@ -331,6 +342,10 @@ export class UsbTransport implements DspTransport {
             if (!reply || !matchesReply(command, reply)) continue;
             const verified = command[3] === 0x13 && reply.subarray(4).equals(FIR_IDENTITY);
             if (!accepts(reply) || this.pending !== pending) continue;
+            if (command[3] === 0x13) {
+              const name = reply.subarray(4).toString('latin1').replace(/^ +|[\x00 ]+$/g, '');
+              this.miniConfirmed = isMiniFirmware(name);
+            }
             if (verified) this.gainFirmwareConfirmed = this.gainWritesSupported;
             this.clearPending();
             resolve(reply);

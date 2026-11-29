@@ -191,6 +191,7 @@ export interface ChannelLinkGroup {
 }
 
 export interface ChannelState {
+  mini?: import('./mini-settings.js').MiniChannelReadback['mini'];
   index: number;
   name: string;
   label: string | null;
@@ -277,6 +278,7 @@ export interface DesktopApi {
   getPresets(): Promise<PresetDirectory>;
   recallPreset(slot: number, expectedRevision: string): Promise<PresetChangeResult>;
   storePreset(slot: number, name: string, expectedRevision: string, overwrite: boolean): Promise<PresetChangeResult>;
+  getMiniSettings(): Promise<Snapshot>;
   getTestTone(): Promise<Snapshot>;
   setTestToneSource(source: TestToneSource): Promise<Snapshot>;
   setTestToneSine(selector: number): Promise<Snapshot>;

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DesktopController } from '../src/controller.js';
-import { encodeFrame, readV0104LinkGroups } from '../src/protocol.js';
+import { encodeFrame, readCrossoverLinkGroups } from '../src/protocol.js';
 import { simulatedDsp } from './simulated-dsp.js';
 
 const linkAddresses = [154, 294, 434, 574, 678, 782, 886, 990, 1094, 1198, 1302, 1406];
@@ -37,6 +37,9 @@ test('V0104 decodes complete link banks with non-adjacent peers and independent 
     { owner: 4, members: [4] }, output, { owner: 6, members: [6] }, { owner: 7, members: [7] },
     { owner: 8, members: [8] }, { owner: 9, members: [9] }, { owner: 10, members: [10] }, output,
   ]);
+  assert.equal(ready.channels[0].crossover?.hp.writable, false);
+  assert.equal(ready.channels[3].crossover?.lp.writable, false);
+  assert.equal(ready.channels[1].crossover?.hp.writable, true);
   assert.deepEqual(peer.requests.filter(request => request[3] === 0x27).map(request => request[4]),
     Array.from({ length: 29 }, (_, index) => index));
 });
@@ -52,14 +55,14 @@ test('V0104 leaves the entire affected link bank unknown if its partition is inc
   ];
   const unknownInput = [null, null, null, null];
   for (const words of cases) {
-    const result = readV0104LinkGroups(storedBlocks([...words, ...storedWords.slice(4)]));
+    const result = readCrossoverLinkGroups('DSP408 V0104', storedBlocks([...words, ...storedWords.slice(4)]));
     assert.deepEqual(result.slice(0, 4), unknownInput, `input words ${words}`);
     assert.deepEqual(result[11], { owner: 5, members: [5, 11] });
   }
 
   const missingFinal = storedBlocks(storedWords);
   missingFinal.delete(0x1c);
-  const result = readV0104LinkGroups(missingFinal);
+  const result = readCrossoverLinkGroups('DSP408 V0104', missingFinal);
   assert.deepEqual(result[3], { owner: 0, members: [0, 3] });
   assert.deepEqual(result.slice(4), Array(8).fill(null));
 });

@@ -13,7 +13,7 @@ it reads the stored parameter back from the DSP and shows the actual value.
 | FIR408 V0113P | Live meters, settings reads and supported edits | Live meters and settings reads |
 | DSP204 and DSP206 V0104 / V0104P | Live meters and checked gain, mute, delay, crossover, PEQ, routing matrix, input gate, output compressor, limiter and test tone edits | Live meters and crossover reads |
 | DSP408 V0104P | Live meters and read-only crossover, gate, compressor, limiter and test tone settings | Live meters and read-only crossover, gate, compressor, limiter and test tone settings |
-| `4x4MINI V010` and `4x4MINIPRO V010` | — | Live meters |
+| `4x4MINI V010` and `4x4MINIPRO V010` | — | Live meters, channel settings, stored test tone and preset directory (read-only) |
 
 The Linux USB write exception is FIR408 V0113P Out8 gain.
 
@@ -61,11 +61,17 @@ The app verifies both stored values after the DSP acknowledgment and closes
 the connection if it cannot confirm them.
 
 The Mini and Mini Pro firmware IDs `4x4MINI V010` and `4x4MINIPRO V010`
-open a USB meter-only view with four inputs and four outputs. The view shows
+open a USB view with four inputs and four outputs. The view shows
 the shared input signal and CLIP statuses independently and each output's
 combined compressor/limiter indicator. The output indicators use the ratio
-bytes captured at connection time. Reconnecting refreshes the stored ratio
-values.
+bytes captured at connection time. Opening **Channel settings** or using its
+refresh action reads all ten configuration blocks. Select a channel to inspect
+its name, gain, mute, polarity, input gate or output delay and compressor.
+The same view shows the 4×4 on/off routing matrix, output crossovers and
+seven PEQ bands per output with individual and global bypass. **Test tone**
+reads the saved input source and sine selector. **Presets** shows the live
+configuration name separately from the directory names and availability for
+U01–U30, with F00 representing the factory slot.
 
 The interface supports English and German. The language control in the window
 remembers the selected language.
@@ -152,7 +158,12 @@ values. Longer filters are represented by their first 512 coefficients.
 
 **Channel settings** also provides delay, polarity, and high-pass and low-pass
 crossover controls. DSP408 V0104 supports crossover editing on unlinked
-channels. The app checks the complete input or output bank of link words
+channels. The output comparison lists stored high-pass and low-pass values
+for every physical output. Select an output name to inspect that channel. Unapplied
+crossover edits remain with their original channel and are discarded if the
+underlying DSP record changes. The V0104, DSP204 and DSP206 editors show
+the owner and peers and lock the filter controls when a group is linked
+or cannot be confirmed. The app checks the complete input or output bank of link words
 before writing and again after the DSP acknowledgment. FIR408 V0113P
 supports crossover editing on the eight outputs.
 Delay accepts 0 to 680 ms and follows the editors' whole-step conversion at

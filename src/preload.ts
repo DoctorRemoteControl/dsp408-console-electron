@@ -18,6 +18,7 @@ const dsp408: DesktopApi = {
   getPresets: () => ipcRenderer.invoke('dsp:presets'),
   recallPreset: (slot, revision) => ipcRenderer.invoke('dsp:preset-recall', slot, revision),
   storePreset: (slot, name, revision, overwrite) => ipcRenderer.invoke('dsp:preset-store', slot, name, revision, overwrite),
+  getMiniSettings: () => ipcRenderer.invoke('dsp:mini-settings'),
   getTestTone: () => ipcRenderer.invoke('dsp:test-tone'),
   setTestToneSource: source => ipcRenderer.invoke('dsp:test-tone-source', source),
   setTestToneSine: selector => ipcRenderer.invoke('dsp:test-tone-sine', selector),

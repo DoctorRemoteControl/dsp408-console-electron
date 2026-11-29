@@ -363,7 +363,7 @@ function render() {
   setText(statusMessage, status.text);
 
   const showValues = snapshot.phase === "connected" && !readError;
-  const activePreset = showValues && snapshot.transport === "tcp" ? snapshot.activePreset : null;
+  const activePreset = showValues && (snapshot.transport === "tcp" || miniMeter()) ? snapshot.activePreset : null;
   presetBadge.hidden = !activePreset;
   setText(presetBadgeValue, activePreset ? formatActivePreset(activePreset) : "");
   meterStatus.hidden = !showValues || !snapshot.awaitingFreshMeters;
@@ -377,7 +377,7 @@ function render() {
   if (!usbCapability.hidden) {
     const compactLan = snapshot.transport === "tcp" && compactClassicFirmwares.has(snapshot.firmware)
       && snapshot.channels.some(channel => channel.crossover);
-    const key = classicSettingsReadOnly() ? "meterReadOnlySettings" : compactScalarControls() ? "meterCompactControls"
+    const key = miniMeter() ? "miniSettingsReadOnly" : classicSettingsReadOnly() ? "meterReadOnlySettings" : compactScalarControls() ? "meterCompactControls"
       : compactLan ? "meterCrossover" : meterOnly() ? "meterOnly" : snapshotChannel(11)?.gainWritable ? "usbFirGainOnly" : "usbReadOnly";
     setText(usbCapability, translate(key));
   }
@@ -558,7 +558,7 @@ async function runCommand(command, request, confirm) {
       firGenerator: command.kind === "firGenerator",
       firExport: command.kind === "firExport",
       testTone: command.kind === "testTone" ? command.action : undefined,
-      text: command.kind === "testTone" ? () => localizeDiagnostic(detail, language)
+      text: command.kind === "testTone" || command.kind === "miniSettings" ? () => localizeDiagnostic(detail, language)
         : () => `${translate(command.failure, command.variables)} ${localizeDiagnostic(detail, language)}`,
     };
   } finally {

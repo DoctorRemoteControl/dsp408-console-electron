@@ -18,7 +18,7 @@ let testToneOptionLanguage;
 
 function supportsTestTone() {
   return snapshot.phase === "connected" && typeof api?.getTestTone === "function" &&
-    (snapshot.firmware === "DSP408 V0104" || classicSettingsReadOnly() || canEditTestTone());
+    (snapshot.firmware === "DSP408 V0104" || classicSettingsReadOnly() || (miniMeter() && snapshot.transport === "usb") || canEditTestTone());
 }
 
 function canEditTestTone() {

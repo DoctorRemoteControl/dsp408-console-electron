@@ -162,7 +162,9 @@ for (const firmware of ['DSP204 V0104', 'DSP204 V0104P', 'DSP206 V0104', 'DSP206
     const crossoverBlocks = [2, 5, ...Array.from({length: outputs}, (_, i) => 6 + 2 * i)];
     assert.equal(snapshot.channels[0].crossover?.revision, 'aa00d7000a14');
     assert.equal(snapshot.channels[0].crossover?.hp.mode, 'lr24');
-    assert.equal(snapshot.channels[0].crossover?.hp.writable, true);
+    // The fixture leaves both banks at zero; no independent channel is confirmed.
+    assert.equal(snapshot.channels[0].linkGroup, null);
+    assert.equal(snapshot.channels[0].crossover?.hp.writable, false);
     assert.equal(snapshot.channels.at(-1)?.crossover?.revision, 'd200ee00030f');
     await assert.rejects(controller.setPolarity(4, true), /read-only/i);
     await assert.rejects(controller.getPeq(2), /channel/i);

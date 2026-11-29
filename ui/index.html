@@ -8,6 +8,7 @@
   <title>DSP408 Console</title>
   <link rel="stylesheet" href="./styles.css">
   <script src="./i18n.js" defer></script>
+  <script src="./mini-settings.js" defer></script>
   <script src="./channel-settings.js" defer></script>
   <script src="./peq.js" defer></script>
   <script src="./matrix.js" defer></script>
@@ -587,6 +588,15 @@
       <label for="settings-channel" data-i18n="channel">Channel</label>
       <select id="settings-channel" autofocus></select>
     </div>
+    <button type="button" id="mini-settings-refresh" data-icon="refresh" data-i18n-action="miniSettingsRefresh" hidden></button>
+    <section id="mini-channel-details" hidden></section>
+    <details id="output-comparison" class="settings-table-wrap" open>
+      <summary id="comparison-caption" data-i18n="outputComparison">Output crossover comparison</summary>
+      <table class="settings-table" aria-labelledby="comparison-caption">
+        <thead><tr><th scope="col" data-i18n="channel">Channel</th><th scope="col" data-i18n="highPass">High-pass</th><th scope="col" data-i18n="lowPass">Low-pass</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </details>
     <p id="settings-link-group" class="settings-readback" role="status" hidden></p>
     <form id="settings-fir-mode-form" class="settings-form" hidden>
       <fieldset>
@@ -644,6 +654,7 @@
       </form>
     </div>
     <section id="settings-crossover" aria-labelledby="settings-crossover-title" hidden>
+      <p id="settings-crossover-lock" class="status-message" role="status" hidden></p>
       <h3 id="settings-crossover-title" data-icon="crossover"><span data-i18n="crossover">Crossover</span></h3>
     </section>
     <p id="settings-read-only" class="status-message" data-i18n="usbChannelSettingsReadOnly" hidden>Delay, polarity and crossover are read-only over USB.</p>

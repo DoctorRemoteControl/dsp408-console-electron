@@ -56,6 +56,7 @@ for (const firmware of ['DSP204 V0104', 'DSP204 V0104P', 'DSP206 V0104', 'DSP206
     await assert.rejects(controller.setCrossover(6, 'lp', 1000, 'lr24', '000000000000'), /linked/i);
     config.writeUInt16LE(0x0108, 694);
     await assert.rejects(controller.setCrossover(5, 'lp', 1000, 'lr24', '000000000000'), /linked/i);
+    assert.ok(controller.getSnapshot().channels.slice(2).every(channel => channel.linkGroup === null && channel.crossover?.lp.writable === false));
     assert.equal(accepted.length, 2);
     config.writeUInt16LE(8, 694);
     mismatch = true;

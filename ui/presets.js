@@ -39,7 +39,8 @@ function formatActivePreset(active) {
 }
 
 function supportsPresets() {
-  return typeof api?.getPresets === "function" && settingsAvailable() && snapshot.transport === "tcp";
+  return typeof api?.getPresets === "function" && ((settingsAvailable() && snapshot.transport === "tcp") ||
+    (snapshot.phase === "connected" && miniMeter() && snapshot.transport === "usb"));
 }
 
 function resetPresetDirectory() {
@@ -60,11 +61,11 @@ function makePresetRow(slot) {
   const row = document.createElement("tr");
   const heading = document.createElement("th");
   heading.scope = "row";
-  const button = document.createElement("button");
+  const button = document.createElement(miniMeter() ? "span" : "button");
   button.type = "button";
   button.dataset.presetSlot = String(slot);
   button.textContent = presetSlotLabel(slot);
-  button.addEventListener("click", () => selectPreset(slot));
+  if (!miniMeter()) button.addEventListener("click", () => selectPreset(slot));
 
   const name = document.createElement("td");
   const state = document.createElement("td");
@@ -99,12 +100,13 @@ async function loadPresetDirectory() {
 }
 
 function presetName(slot) {
+  if (miniMeter()) return slot.name || "—";
   if (!slot.occupied) return "—";
   return slot.name ?? translate("presetUnnamed");
 }
 
 function isPresetStoreTarget(slot) {
-  return Boolean(slot && slot.slot > 0 && typeof api?.storePreset === "function");
+  return Boolean(snapshot.transport === "tcp" && slot && slot.slot > 0 && typeof api?.storePreset === "function");
 }
 
 function validPresetStoreName(raw) {
@@ -142,6 +144,7 @@ function renderPresetDirectory() {
     row.dataset.selected = String(selected);
     setText(name, presetName(value));
     setText(state, translate(label));
+    if (miniMeter()) continue;
     button.disabled = Boolean(activeCommand) || !(value.occupied || isPresetStoreTarget(value));
     button.setAttribute("aria-label", value.occupied ? formatActivePreset({ slot, name: presetName(value) }) : presetSlotLabel(slot));
     button.setAttribute("aria-pressed", String(selected));
@@ -193,6 +196,7 @@ function renderPresets(status) {
   const selected = presetSlots?.get(presetSelectedSlot);
   presetRefresh.disabled = Boolean(activeCommand || readError || presetReading);
   presetDirectory.hidden = !presetSlots || Boolean(readError);
+  presetLoad.closest(".preset-confirmation").hidden = miniMeter();
   presetLoad.disabled = !selected?.occupied || !canWrite() || typeof api.recallPreset !== "function";
   renderPresetStore(selected);
 

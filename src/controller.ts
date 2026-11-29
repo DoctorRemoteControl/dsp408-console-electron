@@ -1,3 +1,4 @@
+import { decodeMiniSettings, miniName, type MiniChannelReadback } from './mini-settings.js';
 import { isIP } from 'node:net';
 import {
   BLOCK_SIZE, canWriteFirGenerator, CHANNEL_LABEL_SIZE, channelNameBlocks, channelNameWrite,
@@ -5,7 +6,7 @@ import {
   compressorRecordSize, compressorWrite, configurationBlockCount,
   crossoverBlocks, crossoverLinkAddresses, crossoverRecordSize, crossoverWrite, decodeActivePresetName,
   compactCrossoverBlocks, compactCrossoverLinkAddresses, compactScalarBlocks,
-  compactScalarOperation, COMPACT_OUTPUT_DYNAMICS_SIZE, decodeCompactScalars, decodeTestTone,
+  compactScalarOperation, COMPACT_OUTPUT_DYNAMICS_SIZE, decodeCompactScalars, decodeTestTone, decodeTestToneWords,
   type CompactScalar, decodeChannelSettings, decodeChannelTiming, decodeCompressorRecord, decodeCrossoverPair, decodeFirGeneratorRecord,
   decodeFirMode, decodeFirWindow, decodeGateRecord, DSP408_V0104P,
   decodeLimiterRecord, decodeMatrixRow, decodeMeters, decodeName, decodePeqRecord, delayWrite, encodeCompressorRecord,
@@ -19,7 +20,7 @@ import {
   parameterBlock, peqBandCount, peqBlocks, peqWrite, polarityWrite, presetRecallRequest, presetSlotCount,
   presetStoreRequest, readActivePresetName, readActivePresetSlot, readBlockReply, readBlockRequest, readChannelNameRecord,
   readCompactOutputDynamicsRecord, readCompactPeqState, readCompressorRecord, readCrossoverRecord, readFirGeneratorRecord, readGateRecord, readLimiterRecord, readLinkWords, readMatrixRecord,
-  readPeqRecord, readPresetAvailability, readV0104LinkGroups,
+  readPeqRecord, readPresetAvailability, readCrossoverLinkGroups,
   readPresetDirectoryName, requestCommand, requiredBlocks, requiredUsbBlocks, sameCrossoverCompanion, supportsCompactCrossover, supportsCompactMatrix, supportsCompactPeq, supportsCompactScalars,
   testToneBlock, testToneSineFrequency, timingLocation, trimNamePadding, type MatrixChange, type TestToneFirmware, type TimingField,
 } from './protocol.js';
@@ -51,7 +52,7 @@ const STARTUP_READ_TIMEOUT = 500;
 const MAX_CONSECUTIVE_STARTUP_TIMEOUTS = 3;
 const MAX_CONFIGURATION_PASSES = 3;
 const METER_INTERVAL = 200;
-type CompactControl = 'crossover' | 'scalar' | 'peq' | 'matrix' | 'dynamics' | 'testTone';
+type CompactControl = 'mini' | 'crossover' | 'scalar' | 'peq' | 'matrix' | 'dynamics' | 'testTone';
 type DynamicsParameter = 'input gates' | 'compressors' | 'output limiters';
 
 type Session = {
@@ -69,6 +70,7 @@ type Session = {
   testTone: TestToneState | null;
   meters: ReturnType<typeof decodeMeters>;
   miniInput?: MiniInputFlags;
+  miniChannels?: MiniChannelReadback[];
   awaitingFreshMeters: boolean;
   presetChange: 'recall' | 'store' | null;
   queue: Promise<void>;
@@ -393,6 +395,7 @@ export class DesktopController {
 
       const compact = supportsCompactCrossover(session.firmware);
       if (linkAddresses.length && !isUnlinkedChannel(before.links, index)) {
+        this.updateSnapshot(session, null);
         throw new Error('Linked channels or invalid link settings prevent crossover edits.');
       }
       const selector = compact && index >= FIRST_OUTPUT ? index - 2 : index;
@@ -416,17 +419,25 @@ export class DesktopController {
   }
 
   async getPresets(): Promise<PresetDirectory> {
-    const session = this.lanSession(false);
+    const mini = isMiniFirmware(this.live?.firmware ?? null);
+    const session = mini ? this.readySession(false, 'mini') : this.lanSession(false);
     return this.enqueue(session, () => this.readStoredConfiguration(session, 'preset directory', async () => {
       const occupancy = await this.readPresetOccupancy(session);
       const slots = [describePreset(0, true, FACTORY_PRESET_NAME)];
       for (const [index, flag] of occupancy.entries()) {
         const name = await this.readPresetName(session, index);
-        slots.push(describePreset(index + 1, flag === 0xff, name));
+        const slot = describePreset(index + 1, flag === 0xff, name);
+        if (mini) slots.push({ ...slot, name: miniName(name, true).trimEnd() });
+        else slots.push(slot);
       }
       const activeSlot = await this.readPresetSelector(session);
       const block = await this.readBlock(session.transport, session.firmware, 0);
-      const activeName = decodeActivePresetName(new Map([[0, block]]));
+      const activeName = mini ? miniName(block.subarray(2, 16)).trimEnd() : decodeActivePresetName(new Map([[0, block]]));
+      if (mini) {
+        this.assertActive(session);
+        session.activePreset = { slot: activeSlot, name: activeName };
+        this.updateSnapshot(session, this.state.message);
+      }
       return { active: { slot: activeSlot, name: activeName }, slots };
     }));
   }
@@ -481,7 +492,32 @@ export class DesktopController {
     });
   }
 
+  async getMiniSettings(): Promise<Snapshot> {
+    const session = this.readySession(false, 'mini');
+    if (!isMiniFirmware(session.firmware) || session.kind !== 'usb') throw new Error('Mini settings require Mini USB firmware.');
+    return this.enqueue(session, async () => {
+      const indices = Array.from({ length: 10 }, (_, index) => index);
+      const blocks = await this.readStoredConfiguration(session, 'Mini settings', () => this.readConfigurationBlocks(session, indices));
+      const config = Buffer.concat([...blocks.values()]);
+      const settings = decodeMiniSettings(config);
+      session.blocks = blocks;
+      session.miniChannels = settings.channels;
+      session.testTone = settings.testTone;
+      this.updateSnapshot(session, this.state.message);
+      return this.state;
+    });
+  }
+
   async getTestTone(): Promise<Snapshot> {
+    if (isMiniFirmware(this.live?.firmware ?? null)) {
+      const session = this.readySession(false, 'mini');
+      return this.enqueue(session, async () => {
+        const data = await this.readStoredConfiguration(session, 'test tone', () => this.readBlock(session.transport, session.firmware, 8));
+        session.testTone = decodeTestToneWords(data, 20);
+        this.updateSnapshot(session, this.state.message);
+        return this.state;
+      });
+    }
     const session = this.testToneSession(false);
     return this.enqueue(session, async () => {
       const actual = await this.readStoredConfiguration(session, 'test tone', () => this.readTestTone(session));
@@ -845,10 +881,14 @@ export class DesktopController {
       const crossoverReadBlocks = firmware === DSP408_V0104P
         ? meterChannelIndexes(firmware).flatMap(index => crossoverBlocks(firmware, index))
         : compactCrossoverBlocks(firmware);
-      const blocks = new Set([...classicMeterBlocks(firmware), ...crossoverReadBlocks, ...scalarBlocks]);
+      const linkBlocks = tcp && supportsCompactCrossover(firmware)
+        ? [0, FIRST_OUTPUT].flatMap(index => crossoverLinkAddresses(firmware, index)).map(address => Math.floor(address / BLOCK_SIZE))
+        : [];
+      const blocks = new Set([...classicMeterBlocks(firmware), ...crossoverReadBlocks, ...scalarBlocks, ...linkBlocks]);
       for (const block of blocks) {
         session.blocks.set(block, await this.readBlock(transport, firmware, block, Boolean(tcp)));
       }
+      if (linkBlocks.length) session.linkGroups = readCrossoverLinkGroups(firmware, session.blocks);
       this.loadCrossovers(session, firmware, session.blocks);
       return firmware;
     }
@@ -884,7 +924,7 @@ export class DesktopController {
   private loadChannelDetails(session: Session, firmware: Firmware, blocks: ReadonlyMap<number, Uint8Array>): void {
     session.timing = CHANNELS.map((_, index) => decodeChannelTiming(firmware, index, blocks));
     this.loadCrossovers(session, firmware, blocks);
-    if (firmware === 'DSP408 V0104') session.linkGroups = readV0104LinkGroups(blocks);
+    if (firmware === 'DSP408 V0104') session.linkGroups = readCrossoverLinkGroups(firmware, blocks);
     session.firModes = CHANNELS.map((_, index) => {
       const location = firModeLocation(firmware, index);
       return location ? decodeFirMode(blocks.get(location.block)?.[location.offset]) : undefined;
@@ -1116,6 +1156,10 @@ export class DesktopController {
     const data = await this.readConfigurationBlocks(session, blocks);
     const record = readCrossoverRecord(session.firmware, index, data);
     if (!record) throw new Error('Invalid DSP crossover readback.');
+    if (linkAddresses.length) {
+      for (const [block, bytes] of data) session.blocks.set(block, bytes);
+      session.linkGroups = readCrossoverLinkGroups(session.firmware, session.blocks);
+    }
     return { record, links: readLinkWords(linkAddresses, data) };
   }
 
@@ -1212,7 +1256,7 @@ export class DesktopController {
   private async readStoredConfiguration<T>(
     session: ReadySession,
     parameter: 'PEQ' | 'routing matrix' | 'preset directory' | 'output limiters' | 'input gates' | 'compressors'
-      | 'channel name' | 'FIR/IIR mode' | 'FIR generator settings' | 'FIR coefficients' | 'test tone',
+      | 'channel name' | 'FIR/IIR mode' | 'FIR generator settings' | 'FIR coefficients' | 'test tone' | 'Mini settings',
     read: () => Promise<T>,
   ): Promise<T> {
     try {
@@ -1318,9 +1362,15 @@ export class DesktopController {
       ...(session.miniInput ? { miniInput: session.miniInput } : {}),
       channels: meterChannelIndexes(session.firmware).map((index, meterIndex) => {
         const name = CHANNELS[index];
+        const pair = session.crossovers[index] ?? null;
+        const group = session.linkGroups?.[index];
+        const guarded = session.linkGroups && crossoverLinkAddresses(session.firmware, index).length > 0;
+        const crossover = pair && guarded && group?.members.length !== 1
+          ? { ...pair, hp: { ...pair.hp, writable: false }, lp: { ...pair.lp, writable: false } } : pair;
+        const groupField = session.linkGroups ? { linkGroup: group ?? null } : {};
         if (isMeterOnlyFirmware(session.firmware)) {
           const channel = { ...emptyChannel(name, index), ...session.meters[meterIndex],
-            crossover: session.crossovers[index] ?? null };
+            crossover, ...groupField };
           if (session.kind === 'tcp' && supportsCompactScalars(session.firmware)) {
             const settings = decodeCompactScalars(session.firmware, index, session.blocks);
             return { ...channel, ...settings,
@@ -1328,7 +1378,7 @@ export class DesktopController {
               muteWritable: !session.awaitingFreshMeters && settings.muted !== null,
               delayWritable: settings.delayMs !== null };
           }
-          return channel;
+          return session.miniChannels ? { ...channel, ...session.miniChannels[index] } : channel;
         }
         const settings = decodeChannelSettings(session.firmware, index, session.blocks);
         const timing = session.timing[index];
@@ -1343,8 +1393,7 @@ export class DesktopController {
           ...settings,
           ...timing,
           ...session.meters[index],
-          crossover: session.crossovers[index] ?? null,
-          ...(session.linkGroups ? { linkGroup: session.linkGroups[index] } : {}),
+          crossover, ...groupField,
           ...(firMode === undefined ? {} : { firMode }),
           delayWritable: timingWritable && timing?.delayMs != null,
           polarityWritable: timingWritable && timing?.polarityInverted != null,
@@ -1369,7 +1418,8 @@ export class DesktopController {
       (compact === 'matrix' && supportsCompactMatrix(session.firmware)) ||
       ((compact === 'dynamics' || compact === 'testTone') && isCompactClassicFirmware(session.firmware)));
     const classicRead = !forWrite && session.firmware === DSP408_V0104P && (compact === 'dynamics' || compact === 'testTone');
-    if (isMeterOnlyFirmware(session.firmware) && !compactLan && !classicRead) {
+    const miniRead = !forWrite && compact === 'mini' && session.kind === 'usb' && isMiniFirmware(session.firmware);
+    if (isMeterOnlyFirmware(session.firmware) && !compactLan && !classicRead && !miniRead) {
       throw new Error(`${session.firmware} meters are read-only.`);
     }
     if (forWrite && session.presetChange) throw new Error(`Wait for the preset ${session.presetChange} before changing settings.`);

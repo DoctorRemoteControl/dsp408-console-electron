@@ -48,6 +48,7 @@ const maxDelay = 680;
 
 let settingsIndex = 0;
 let settingsDrafts = {};
+const otherCrossoverDrafts = new Map();
 let settingsNameBaseline = null;
 let settingsFirModeBaseline = null;
 let settingsLanguage;
@@ -78,6 +79,7 @@ function makePassEditor(pass) {
 const passEditors = { hp: makePassEditor("hp"), lp: makePassEditor("lp") };
 
 function supportsChannelSettings(source) {
+  if (source.phase === "connected" && source.transport === "usb" && miniMeter(source)) return true;
   if (source.phase === "connected" && classicSettingsReadOnly(source)) {
     return source.channels.some(channel => channel.crossover != null);
   }
@@ -90,22 +92,39 @@ function supportsChannelSettings(source) {
       (typeof api?.setChannelName === "function" && channelNameRevision(channel)))));
 }
 
+function crossoverLinkLocked(channel, source = snapshot) {
+  const guarded = source.firmware === "DSP408 V0104" ||
+    (source.transport === "tcp" && compactClassicFirmwares.has(source.firmware));
+  const group = channel?.linkGroup;
+  return guarded && !(group?.owner === channel?.index && group?.members.length === 1 && group.members[0] === channel.index);
+}
+
 function canWriteCrossover() {
+  if (crossoverLinkLocked(snapshotChannel(settingsIndex))) return false;
   return canWrite() || (typeof api?.setCrossover === "function" && !activeCommand && !readError
     && !snapshot.awaitingFreshMeters && snapshot.phase === "connected" && snapshot.transport === "tcp"
     && compactClassicFirmwares.has(snapshot.firmware));
 }
 
 function resetChannelSettingsDrafts() {
+  otherCrossoverDrafts.clear();
   settingsDrafts = {};
   settingsNameBaseline = null;
   settingsFirModeBaseline = null;
 }
 
 function refreshSettingsDrafts(next, outcome) {
-  if (!supportsChannelSettings(next)) {
+  if (!supportsChannelSettings(next) || next.firmware !== snapshot.firmware || next.transport !== snapshot.transport) {
     resetChannelSettingsDrafts();
     return;
+  }
+  for (const [index, drafts] of otherCrossoverDrafts) {
+    const channel = snapshotChannel(index, next);
+    for (const pass of Object.keys(drafts)) {
+      if (!channel?.crossover?.[pass]?.writable || crossoverLinkLocked(channel, next) ||
+          channel.crossover.revision !== drafts[pass].revision) delete drafts[pass];
+    }
+    if (!Object.keys(drafts).length) otherCrossoverDrafts.delete(index);
   }
   const channel = snapshotChannel(settingsIndex, next);
   if (!channel?.delayWritable || settingsDrafts.delay?.baseline !== channel.delayMs) delete settingsDrafts.delay;
@@ -124,9 +143,9 @@ function refreshSettingsDrafts(next, outcome) {
     const sameChannel = outcome?.index === settingsIndex;
     const canKeepCompanion = sameChannel && (outcome.status === "verified" || outcome.status === "mismatch")
       && outcome.pass !== pass && outcome.companionUnchanged && draft.revision === outcome.revision;
-    if (canKeepCompanion && crossover?.[pass].writable) {
+    if (canKeepCompanion && crossover?.[pass].writable && !crossoverLinkLocked(channel, next)) {
       draft.revision = crossover.revision;
-    } else if (sameChannel || !crossover?.[pass].writable || draft.revision !== crossover.revision) {
+    } else if (sameChannel || !crossover?.[pass].writable || crossoverLinkLocked(channel, next) || draft.revision !== crossover.revision) {
       stale ||= !outcome && Boolean(crossover?.revision) && draft.revision !== crossover.revision;
       delete settingsDrafts[pass];
     }
@@ -252,7 +271,7 @@ function renderPass(pass, settings, writeReady) {
   const frequency = valid ? frequencyFormat.format(actual.frequencyHz) : "";
   const editable = writeReady && Boolean(valid && actual.writable && settings.revision);
   const mode = valid ? actual.mode : "";
-  setText(editor.current, valid ? `${formatMode(mode)} · ${frequency} Hz` : "—");
+  setText(editor.current, actual ? formatStoredPass(actual) : "—");
   setSettingsField(editor.mode, draft?.mode ?? mode, draft?.mode !== undefined);
   setSettingsField(editor.frequency, draft?.frequency ?? frequency, draft?.frequency !== undefined, draft?.invalid);
   editor.mode.disabled = editor.frequency.disabled = !editable;
@@ -260,7 +279,8 @@ function renderPass(pass, settings, writeReady) {
 }
 
 function renderSettingsLinkGroup(channel) {
-  settingsLinkGroup.hidden = snapshot.firmware !== "DSP408 V0104";
+  settingsLinkGroup.hidden = snapshot.firmware !== "DSP408 V0104" &&
+    !(snapshot.transport === "tcp" && compactClassicFirmwares.has(snapshot.firmware));
   if (settingsLinkGroup.hidden) return;
 
   const group = channel?.linkGroup;
@@ -272,6 +292,51 @@ function renderSettingsLinkGroup(channel) {
     const peers = group.members.filter(index => index !== group.owner).map(index => channelNames[index]);
     setText(settingsLinkGroup, translate("channelLinkGroup", { owner: channelNames[group.owner], peers: peers.join(", ") }));
   }
+}
+
+const comparison = document.querySelector("#output-comparison");
+const comparisonRows = new Map();
+
+function renderOutputComparison() {
+  const outputs = snapshot.channels.filter(channel => channel.index >= 4);
+  comparison.hidden = !outputs.length;
+  const body = comparison.querySelector("tbody");
+  for (const [index, row] of comparisonRows) {
+    if (!outputs.some(channel => channel.index === index)) {
+      row.remove();
+      comparisonRows.delete(index);
+    }
+  }
+  for (const channel of outputs) {
+    let row = comparisonRows.get(channel.index);
+    if (!row) {
+      row = body.insertRow();
+      const heading = document.createElement("th");
+      heading.scope = "row";
+      const button = document.createElement("button");
+      button.type = "button";
+      button.addEventListener("click", () => selectSettingsChannel(channel.index));
+      heading.append(button);
+      row.append(heading);
+      row.insertCell();
+      row.insertCell();
+      comparisonRows.set(channel.index, row);
+    }
+    const button = row.cells[0].firstElementChild;
+    setText(button, channel.label ? channel.name + " · " + channel.label : channel.name);
+    button.disabled = settingsChannel.disabled;
+    button.setAttribute("aria-pressed", String(settingsIndex === channel.index));
+    for (const [i, pass] of ["hp", "lp"].entries()) {
+      const filter = !readError && (channel.crossover ?? channel.mini?.crossover)?.[pass];
+      setText(row.cells[i + 1], filter ? formatStoredPass(filter) : "—");
+    }
+  }
+}
+
+function formatStoredPass(filter) {
+  const frequency = Number.isFinite(filter.frequencyHz) ? frequencyFormat.format(filter.frequencyHz) + " Hz" : "—";
+  const mode = filter.mode === "unknown" ? translate("testToneInvalidRaw", { value: filter.modeRaw }) : formatMode(filter.mode);
+  return mode + " · " + (filter.frequencyHz === null ? translate("testToneInvalidRaw", { value: filter.frequencyRaw }) : frequency);
 }
 
 function renderChannelSettings(status, writeReady) {
@@ -289,11 +354,16 @@ function renderChannelSettings(status, writeReady) {
   const editReady = writeReady && !readOnly;
   settingsTiming.hidden = classicReadOnly || (compact && !compactScalarControls());
   settingsPolarity.form.hidden = compact;
-  setText(settingsReadOnly, translate(compact || classicReadOnly ? "crossoverReadOnly" : "usbChannelSettingsReadOnly"));
+  setText(settingsReadOnly, translate(miniMeter() ? "miniSettingsReadOnly" : compact || classicReadOnly ? "crossoverReadOnly" : "usbChannelSettingsReadOnly"));
   settingsDialog.dataset.readOnly = String(readOnly);
   settingsReadOnly.hidden = !readOnly;
   const channel = readError ? undefined : snapshotChannel(settingsIndex);
+  settingsDelay.form.hidden = miniMeter() && settingsIndex < 4;
+  renderMiniDetails(channel);
   renderSettingsLinkGroup(channel);
+  const linkLock = document.querySelector("#settings-crossover-lock");
+  linkLock.hidden = readOnly || !channel?.crossover || !crossoverLinkLocked(channel);
+  if (!linkLock.hidden) setText(linkLock, translate(channel?.linkGroup ? "linkedCrossoverLock" : "unknownCrossoverLock"));
   renderSettingsFirMode(channel, editReady);
   renderSettingsName(channel, editReady);
   const delay = Number.isFinite(channel?.delayMs) ? delayFormat.format(channel.delayMs) : "";
@@ -315,8 +385,10 @@ function renderChannelSettings(status, writeReady) {
   settingsPolarity.field.disabled = !polarityEditable;
   settingsPolarity.apply.disabled = !polarityEditable || !polarityDraft;
   settingsChannel.disabled = !readOnly && Boolean(activeCommand);
-  crossoverSection.hidden = !channel?.crossover;
-  for (const pass of Object.keys(passEditors)) renderPass(pass, channel?.crossover, !readOnly && canWriteCrossover());
+  renderOutputComparison();
+  const crossover = channel?.crossover ?? channel?.mini?.crossover;
+  crossoverSection.hidden = !crossover;
+  for (const pass of Object.keys(passEditors)) renderPass(pass, crossover, !readOnly && canWriteCrossover());
 
   settingsStatus.hidden = !activeCommand && !feedback?.settings && !snapshot.awaitingFreshMeters && !readError;
   settingsStatus.dataset.state = status.tone;
@@ -499,20 +571,29 @@ settingsButton.addEventListener("click", () => {
   renderSettingsChannels();
   settingsDialog.showModal();
   render();
+  if (miniMeter()) loadMiniSettings();
 });
 settingsClose.addEventListener("click", () => settingsDialog.close());
-settingsChannel.addEventListener("change", () => {
-  const index = Number(settingsChannel.value);
-  if (settingsChannel.disabled || !settingsChannel.value || !snapshotChannel(index)) {
+function selectSettingsChannel(index) {
+  if (!settingsDialog.open || settingsChannel.disabled || !snapshotChannel(index)) {
     settingsChannel.value = String(settingsIndex);
     return;
   }
   if (index === settingsIndex) return;
+  const passes = {};
+  for (const pass of ["hp", "lp"]) {
+    if (settingsDrafts[pass]) passes[pass] = settingsDrafts[pass];
+  }
+  if (Object.keys(passes).length) otherCrossoverDrafts.set(settingsIndex, passes);
   settingsIndex = index;
-  resetChannelSettingsDrafts();
+  settingsChannel.value = String(index);
+  settingsDrafts = otherCrossoverDrafts.get(index) ?? {};
+  otherCrossoverDrafts.delete(index);
+  settingsNameBaseline = settingsFirModeBaseline = null;
   if (feedback?.settings) feedback = null;
   render();
-});
+}
+settingsChannel.addEventListener("change", () => selectSettingsChannel(Number(settingsChannel.value)));
 settingsFirMode.field.addEventListener("change", () => {
   if (!settingsDialog.open || settingsFirMode.field.disabled || !canWrite() ||
       settingsChannel.value !== String(settingsIndex)) return;

@@ -12,7 +12,8 @@ function reply(command: number, data: Uint8Array = Buffer.alloc(0)): Buffer {
 
 export function simulatedResponses(firmware: Firmware, behavior: Behavior = 'normal') {
   const fir = firmware === 'FIR408 V0113P';
-  const exactIdentity = firmware === 'DSP408 V0104P' || (fir && behavior !== 'padded-identity');
+  const mini = firmware === '4x4MINI V010' || firmware === '4x4MINIPRO V010';
+  const exactIdentity = mini || firmware === 'DSP408 V0104P' || (fir && behavior !== 'padded-identity');
   const compact = ['DSP204 V0104', 'DSP204 V0104P', 'DSP206 V0104', 'DSP206 V0104P'].includes(firmware);
   const out8 = Buffer.alloc(fir ? 50 : 48);
   const gainOffset = fir ? 24 : 0;
@@ -30,16 +31,17 @@ export function simulatedResponses(firmware: Firmware, behavior: Behavior = 'nor
       case 0x10: return reply(command, Buffer.from([fir ? 0x33 : 0x13]));
       case 0x13: return reply(command, Buffer.from(exactIdentity ? firmware : firmware + ' '));
       case 0x2c: return reply(command, Buffer.alloc(fir ? 7 : 6));
-      case 0x22: return reply(command, Buffer.alloc(fir ? 19 : 20));
-      case 0x14: return reply(command, Buffer.from([0]));
+      case 0x22: return reply(command, mini ? Buffer.from([...Buffer.alloc(29), 255]) : Buffer.alloc(fir ? 19 : 20));
+      case 0x14: return reply(command, Buffer.from([mini ? 30 : 0]));
       case 0x29:
+        if (mini) return reply(command, Buffer.from([arg, ...Buffer.from((arg === 29 ? 'Main\0Hall' : 'Default Preset').padEnd(14))]));
         return behavior === 'missing-startup-reply' && arg === 0x09
           ? null
           : reply(command, Buffer.from([arg, ...Buffer.alloc(14)]));
       case 0x56: return reply(command, Buffer.from([arg, request[6], request[5], ...Buffer.alloc(52)]));
       case 0x27: {
         if (wrote && behavior === 'no-readback') return null;
-        const block = arg === 0x1c ? out8 : Buffer.alloc(arg === 0x1f ? 6 : 50);
+        const block = arg === 0x1c ? out8 : Buffer.alloc(mini && arg === 9 ? 30 : arg === 0x1f ? 6 : 50);
         return reply(0x24, Buffer.concat([Buffer.from([arg]), block]));
       }
       case 0x12: case 0x20: case 0x21: case 0x26: return reply(1);

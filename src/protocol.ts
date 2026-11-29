@@ -80,7 +80,7 @@ const FIR_WINDOW_REPLY_SIZE = FIR_WINDOW_DATA_OFFSET + 4 * FIR_WINDOW_TAPS;
 const MAX_FREQUENCY_RAW = 300;
 const CROSSOVER_MAX_Q = 36;
 const FREQUENCY_STEP = 1.023373891996775;
-const CROSSOVER_MODES = [
+export const CROSSOVER_MODES = [
   'bypass', 'bw6', 'bs6', 'bw12', 'bs12', 'lr12', 'bw18', 'bs18', 'bw24', 'bs24', 'lr24',
   'bw30', 'bs30', 'bw36', 'bs36', 'lr36', 'bw42', 'bs42', 'bw48', 'bs48', 'lr48',
 ];
@@ -327,8 +327,12 @@ export function decodeTestTone(firmware: TestToneFirmware, data: Buffer): TestTo
   // The source and selector follow the PEQ masks in the short, addressed final block.
   const { lastBlockSize } = testToneGeometry(firmware);
   if (data.length !== lastBlockSize) throw new Error('Invalid DSP test-tone block size.');
-  const sourceRaw = data.readUInt16LE(lastBlockSize - 12);
-  const sineSelectorRaw = data.readUInt16LE(lastBlockSize - 10);
+  return decodeTestToneWords(data, lastBlockSize - 12);
+}
+
+export function decodeTestToneWords(data: Buffer, offset: number): TestToneState {
+  const sourceRaw = data.readUInt16LE(offset);
+  const sineSelectorRaw = data.readUInt16LE(offset + 2);
   return {
     sourceRaw, sineSelectorRaw, sineFrequencyHz: testToneSineFrequency(sineSelectorRaw),
     sineFrequenciesHz: TEST_TONE_SINE_FREQUENCIES_HZ,
@@ -396,6 +400,7 @@ export function channelNameWrite(channel: number, name: string): { payload: Buff
 }
 
 export function presetSlotCount(firmware: Firmware): number {
+  if (isMiniFirmware(firmware)) return 30;
   return firmware === 'FIR408 V0113P' ? 19 : 20;
 }
 
@@ -484,7 +489,7 @@ export function parameterBlock(firmware: Firmware, channel: number, parameter: '
   return parameter === 'mute' ? MUTE_BLOCK : Math.floor(profile.gainAddresses[channel] / BLOCK_SIZE);
 }
 
-function gainDb(raw: number): number {
+export function gainDb(raw: number): number {
   return raw <= 80 ? raw / 2 - 60 : (raw - 280) / 10;
 }
 
@@ -660,10 +665,10 @@ function validLinkBank(links: readonly (number | null)[]): boolean {
   return true;
 }
 
-export function readV0104LinkGroups(blocks: ReadonlyMap<number, Uint8Array>): (ChannelLinkGroup | null)[] {
+export function readCrossoverLinkGroups(firmware: Firmware, blocks: ReadonlyMap<number, Uint8Array>): (ChannelLinkGroup | null)[] {
   const groups: (ChannelLinkGroup | null)[] = Array(CHANNEL_COUNT).fill(null);
   for (const first of [0, FIRST_OUTPUT]) {
-    const links = readLinkWords(crossoverLinkAddresses('DSP408 V0104', first), blocks);
+    const links = readLinkWords(crossoverLinkAddresses(firmware, first), blocks);
     if (!validLinkBank(links)) continue;
     for (const [owner, mask] of links.entries()) {
       if (!mask) continue;

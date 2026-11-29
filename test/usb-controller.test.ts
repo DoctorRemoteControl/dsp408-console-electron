@@ -199,6 +199,65 @@ for (const name of ['4x4MINI V010', '4x4MINIPRO V010'] as const) {
   });
 }
 
+for (const firmware of ['4x4MINI V010', '4x4MINIPRO V010'] as const) {
+  test(firmware + ' reads addressed USB settings, split records and thirty independent preset names', async t => {
+    const config = Buffer.alloc(480);
+    config.write(' Live', 2);
+    config.write('Cut', 9);
+    config.set([32, 65, 255, 32, 0, 88], 16);
+    config.writeUInt16LE(80, 34);
+    config.writeUInt16LE(256, 36);
+    config.writeUInt16LE(1, 408);
+    config.writeUInt16LE(8, 410);
+    config.write('Rear', 334);
+    config.writeUInt16LE(0xfffa, 342);
+    config.writeUInt16LE(280, 400);
+    config.writeUInt16LE(72, 404);
+    config.set([170, 0, 45, 1, 10, 11], 196);
+    config.set([122, 0, 200, 0, 61, 3], 386);
+    config.writeUInt16LE(64, 418);
+    config.writeUInt16LE(8, 428);
+    config.set([5, 0, 9, 0, 2, 0, 180, 0], 98);
+    config.set([15, 12, 230, 3, 3, 0, 220, 0], 392);
+    config.set([3, 0, 2, 0], 420);
+    const data = new Map(config.entries());
+    const meter = Buffer.alloc(31);
+    meter.set([1, 0, 28, 0x40]);
+    const { controller, requests } = simulatedUsb(firmware, 'normal', '/dev/hidraw9', true, data, meter);
+    t.after(() => controller.disconnect());
+    await controller.connect({ transport: 'usb', devicePath: '/dev/hidraw9' });
+    const start = requests.length;
+    const { channels } = await controller.getMiniSettings();
+    assert.deepEqual(requests.slice(start).filter(r => r[3] === 0x27).map(r => r[4]), Array.from({length: 10}, (_, i) => i));
+    assert.deepEqual([channels[0].label, channels[0].gainDb, channels[0].muted, channels[0].polarityInverted, channels[0].delayMs],
+      [' A? ', -20, true, true, null]);
+    assert.deepEqual([channels[7].label, channels[7].gainDb, channels[7].delayMs, channels[7].muted], ['Rear', 0, 1.5, true]);
+    const out = channels[7].mini!;
+    assert.equal(out.routingMask, 10);
+    assert.equal(out.bands?.length, 7);
+    assert.deepEqual(out.bands?.[6], { gainDb: 0.2, frequencyHz: 2000, q: 13.5, filterType: 'lp12', bypassed: true,
+      gainRaw: 122, frequencyRaw: 200, qRaw: 61, typeRaw: 3 });
+    assert.equal(out.globalBypassed, true);
+    assert.equal(out.dynamics.releaseMs, 4);
+    assert.ok('ratio' in out.dynamics && out.dynamics.ratio === 15);
+    const gate = channels[3].mini!.dynamics;
+    assert.ok('holdMs' in gate && gate.holdMs === 3);
+    assert.equal(channels[5].mini?.crossover?.hp.frequencyHz, 1000);
+    assert.deepEqual(channels[5].mini?.crossover?.lp, { frequencyHz: null, mode: 'unknown', frequencyRaw: 301, modeRaw: 11 });
+    assert.equal((await controller.getTestTone()).testTone?.sineFrequencyHz, 31.5);
+    data.set(334, 88);
+    assert.equal((await controller.getMiniSettings()).channels[7].label, 'Xear');
+    const directory = await controller.getPresets();
+    assert.deepEqual(directory.active, { slot: 30, name: ' Live' });
+    assert.equal(directory.slots.length, 31);
+    assert.deepEqual(directory.slots.slice(29).map(s => [s.occupied, s.name]), [[false, 'Default Preset'], [true, 'Main Hall']]);
+    assert.deepEqual(requests.filter(r => r[3] === 0x29).map(r => r[4]), Array.from({ length: 30 }, (_, i) => i));
+    await assert.rejects(controller.recallPreset(30, directory.slots[30].revision));
+    await assert.rejects(controller.storePreset(1, 'x', directory.slots[1].revision, false));
+    assert.ok(requests.every(r => [0x10, 0x13, 0x14, 0x22, 0x27, 0x29, 0x40].includes(r[3])));
+  });
+}
+
 for (const firmware of ['DSP204 V0104', 'DSP204 V0104P', 'DSP206 V0104', 'DSP206 V0104P'] as const) {
   test(`${firmware} USB offers native read-only meters and supported crossovers`, async t => {
     const meter = Buffer.alloc(42);
