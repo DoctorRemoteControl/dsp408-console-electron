@@ -979,6 +979,11 @@ export class DesktopController {
     const { transport, firmware } = session;
     const nameAck = await transport.request(requestCommand(0x26, [...paddedName]), reply => isReply(reply, 0x01), REQUEST_TIMEOUT);
     if (!isPresetNameAck(nameAck, firmware, paddedName)) throw new Error('Invalid DSP preset name acknowledgment.');
+    if (!isAck(nameAck)) {
+      // Naming applies to the working preset, before the destination is sent.
+      const activeSlot = reviewedActive?.slot ?? await this.readPresetSelector(session);
+      if (nameAck[4] !== activeSlot) throw new Error('The DSP acknowledged naming a different active preset.');
+    }
 
     // The correlated directory read also separates the two writes' untagged ACKs.
     const afterName = await this.readUserPresetSlot(session, before.slot);

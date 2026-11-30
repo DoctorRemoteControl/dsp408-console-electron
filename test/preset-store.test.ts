@@ -13,7 +13,7 @@ const paddedName = Buffer.from(approvedName.trimEnd().padEnd(14, ' '));
 const ack = encodeFrame(Buffer.from([1, 0, 1, 1]));
 
 type Behavior = 'normal' | 'live-name-updated' | 'generic-name-ack' | 'late-store-ack' | 'bad-name-ack' | 'bad-name-index'
-  | 'changed-name' | 'changed-occupancy' | 'duplicate-ack-only'
+  | 'wrong-active-name-ack' | 'changed-name' | 'changed-occupancy' | 'duplicate-ack-only'
   | 'unoccupied-after-store' | 'bad-stored-name' | 'bad-active-slot' | 'bad-active-name';
 
 async function fixture(t: TestContext, firmware: Firmware, behavior: Behavior = 'normal') {
@@ -41,6 +41,10 @@ async function fixture(t: TestContext, firmware: Firmware, behavior: Behavior = 
         if (behavior === 'changed-name') state.rawName[13] = 0;
         if (behavior === 'changed-occupancy') state.occupied = !state.occupied;
         if (!fir || behavior === 'generic-name-ack') return ack;
+        if (behavior === 'wrong-active-name-ack') {
+          const wrongSelector = encodeFrame(Buffer.from([1, 0, 16, 1, slot, ...proposed]));
+          return Buffer.concat([wrongSelector, ack]);
+        }
         return encodeFrame(Buffer.from([1, 0, 16, 1, behavior === 'bad-name-index' ? 20 : activeSlot,
           ...(behavior === 'bad-name-ack' ? Buffer.alloc(14) : proposed)]));
       case 0x21:
@@ -104,6 +108,7 @@ for (const firmware of ['FIR408 V0113P', 'DSP408 V0104'] as const) {
       before.channels.map(channel => [channel.label, channel.gainDb, channel.delayMs, channel.crossover]));
     assert.deepEqual(commands(start), [
       [0x22], [0x29, slot - 1], [0x26, ...paddedName],
+      ...(fir ? [[0x14]] : []),
       [0x22], [0x29, slot - 1], [0x21, slot], [0x12],
       [0x22], [0x29, slot - 1], [0x27, 0], [0x14],
     ]);
@@ -111,6 +116,18 @@ for (const firmware of ['FIR408 V0113P', 'DSP408 V0104'] as const) {
     const deadline = performance.now() + 1_500;
     while (controller.getSnapshot().awaitingFreshMeters && performance.now() < deadline) await delay(10);
     assert.equal(controller.getSnapshot().awaitingFreshMeters, false);
+  });
+}
+
+for (const checked of [true, false]) {
+  test(`FIR store checks the naming ACK's active slot before flash (reviewed active: ${checked})`, async t => {
+    const { controller, requests, commands, slot } = await fixture(t, 'FIR408 V0113P', 'wrong-active-name-ack');
+    const directory = await controller.getPresets();
+    const start = requests.length;
+    await assert.rejects(controller.storePreset(slot, approvedName, directory.slots[slot].revision, false,
+      checked ? directory.active : undefined), /preset save could not be verified/i);
+    assert.deepEqual(commands(start).filter(([cmd]) => cmd === 0x26 || cmd === 0x21), [[0x26, ...paddedName]]);
+    assert.equal(controller.getSnapshot().phase, 'error');
   });
 }
 
