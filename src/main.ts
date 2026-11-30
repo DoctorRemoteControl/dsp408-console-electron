@@ -220,7 +220,7 @@ async function openWindow(): Promise<void> {
   window = created;
   created.webContents.session.webRequest.onHeadersReceived({ urls: ['file://*/*'] }, (details, callback) => {
     callback({ responseHeaders: { ...details.responseHeaders, 'Content-Security-Policy': [
-      "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'none'; object-src 'none'; frame-src 'none'",
+      "default-src 'self'; script-src 'self'; style-src 'self'; connect-src http://127.0.0.1:17840; object-src 'none'; frame-src 'none'",
     ] } });
   });
   created.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
