@@ -168,8 +168,12 @@ for (const firmware of ['DSP408 V0104', 'FIR408 V0113P'] as const) {
     assert.equal(coarse.row?.gainsDb[3], -20.5);
     const boundary = await controller.setMatrixGain(6, 3, -20.4, coarse.row!.revision);
     assert.equal(boundary.row?.gainsDb[3], -20);
+    const fine = await controller.setMatrixGain(6, 3, -0.8999999999999999, boundary.row!.revision);
+    assert.equal(fine.row?.gainsDb[3], -0.8);
+    const exact = await controller.setMatrixGain(6, 3, -0.9, fine.row!.revision);
+    assert.equal(exact.row?.gainsDb[3], -0.9);
     assert.deepEqual(commands(start).filter(([command]) => command === 0x41),
-      [[0x41, 6, 3, 79, 0], [0x41, 6, 3, 80, 0]]);
+      [[0x41, 6, 3, 79, 0], [0x41, 6, 3, 80, 0], [0x41, 6, 3, 16, 1], [0x41, 6, 3, 15, 1]]);
   });
 }
 

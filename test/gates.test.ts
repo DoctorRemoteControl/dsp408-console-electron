@@ -7,7 +7,7 @@ import { simulatedDsp } from './simulated-dsp.js';
 
 const inD = 3;
 const records = ['0000000001000000', '020009000900b400', 'e603b70be603b300', '2b010400ff005b00'];
-const target = { thresholdDb: -80.25, attackMs: 999, releaseMs: 3000, holdMs: 999 };
+const target = { thresholdDb: -80.49, attackMs: 999, releaseMs: 3000, holdMs: 999 };
 
 async function fixture(t: TestContext, firmware: Firmware, behavior: 'normal' | 'bad-ack' | 'mismatch' | 'no-readback' = 'normal') {
   const fir = firmware === 'FIR408 V0113P';

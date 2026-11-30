@@ -238,7 +238,9 @@ when that index is 0 through 36.
 The **Parametric EQ** view reads the selected channel on demand over Ethernet
 or USB. Inputs provide eight bands and outputs provide nine. Ethernet lets
 you set frequency (19.686266 to 20160 Hz), gain (−12 to +12 dB), Q (0.4 to 128),
-filter type and individual band bypass. Direct USB offers these edits on independent
+filter type and individual band bypass. PEQ gains use tenths of a dB toward zero.
++3.19 dB reads back as +3.1 dB and −3.19 dB reads back as −3.1 dB.
+Direct USB offers these edits on independent
 channels of DSP408 V0104 and FIR408 V0113P.
 The editor reloads a band before writing, shows any intervening changes for
 review, and verifies the DSP acknowledgment, stored band fields and its own
@@ -258,8 +260,9 @@ row. USB displays the matrix read-only on DSP408 V0104 and FIR408 V0113P.
 The **Gate** control under **Channel** reads threshold, attack, release and hold for
 InA through InD on demand over Ethernet or USB. It supports DSP408 V0104
 and FIR408 V0113P. Ethernet edits check the complete current record and
-verify the matching readback after the ACK. Threshold rounds to the nearest
-0.5 dB. Previously stored release and hold times below 10 ms remain visible.
+verify the matching readback after the ACK. Gate, compressor and limiter thresholds
+use half-decibel steps toward zero. For example, −60.3 dB reads back as −60.0 dB.
+Previously stored release and hold times below 10 ms remain visible.
 Set both times to at least 10 ms to apply an edit. Direct USB also supports
 these edits on independent inputs of both firmware profiles.
 
@@ -272,8 +275,7 @@ uses the same checked record on independent channels.
 
 The **Limiter** control reads the selected output on demand over Ethernet
 or USB. Edit threshold (−90 to +20 dB), attack (1 to 999 ms), release (10 to
-3000 ms), and knee (0 to 12 dB) over Ethernet. Threshold rounds to the nearest
-half-decibel and timing uses whole milliseconds. The DSP408 V0104 truncates
+3000 ms), and knee (0 to 12 dB) over Ethernet. Timing uses whole milliseconds. The DSP408 V0104 truncates
 knee to a whole decibel. The FIR408 V0113P uses a whole-decibel knee and adds
 a ratio selector (0 to 15). Larger stored ratio or knee values remain
 visible and read-only. An edit checks the current raw record before sending

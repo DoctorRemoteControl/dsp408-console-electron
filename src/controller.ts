@@ -881,7 +881,7 @@ export class DesktopController {
     if (typeof expectedRevision !== 'string' || !revisionPattern.test(expectedRevision)) {
       throw new Error('Read the PEQ band before changing it.');
     }
-    const target = encodePeqTarget(values, compact);
+    const target = encodePeqTarget(values);
     const requested = { ...values };
     return this.enqueue(session, async () => {
       const readCurrent = async () => {

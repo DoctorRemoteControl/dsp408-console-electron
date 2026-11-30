@@ -508,8 +508,11 @@ export function gainDb(raw: number): number {
 }
 
 function encodeGain(value: number): number {
-  // Round the scaled gain before adding its integer wire offset to preserve decimal midpoints.
-  return value <= -20 ? Math.round(value * 2) + 120 : Math.round(value * 10) + 280;
+  const scale = value <= -20 ? 2 : 10;
+  const offset = value <= -20 ? 120 : 280;
+  const lower = Math.floor(value * scale);
+  // Compare in dB so scaling cannot round a neighboring input onto the midpoint.
+  return offset + lower + Number(value >= (lower + 0.5) / scale);
 }
 
 function uint16(bytes: Uint8Array, offset: number): number {
@@ -1037,6 +1040,11 @@ export function decodeLimiterRecord(
   };
 }
 
+function thresholdWord(db: number): number {
+  // The editor truncates signed half-decibels before applying the wire offset.
+  return Math.trunc(db * 2) - 2 * DYNAMICS_THRESHOLD_MIN;
+}
+
 export function encodeLimiterRecord(firmware: Firmware, values: LimiterValues): Buffer {
   if (!values || typeof values !== 'object') throw new TypeError('Invalid limiter values.');
   const { thresholdDb, ratio, attackMs, releaseMs, kneeDb } = values;
@@ -1056,7 +1064,7 @@ export function encodeLimiterRecord(firmware: Firmware, values: LimiterValues): 
   if (fir) checkInteger(ratio ?? NaN, DYNAMICS_RATIO_MAX, 'Limiter ratio');
   else if (ratio !== null) throw new RangeError('Limiter ratio is unavailable on DSP408 V0104.');
 
-  const threshold = Math.round((thresholdDb - DYNAMICS_THRESHOLD_MIN) * 2);
+  const threshold = thresholdWord(thresholdDb);
   // The V0104 editor truncates its displayed knee to an integer.
   const words = [attackMs - 1, releaseMs - 1, Math.trunc(kneeDb), threshold];
   if (ratio !== null) words.unshift(ratio);
@@ -1122,7 +1130,7 @@ export function encodeGateRecord(values: GateValues): Buffer {
   record.writeUInt16LE(attackMs - 1, 0);
   record.writeUInt16LE(releaseMs - 1, 2);
   record.writeUInt16LE(holdMs - 1, 4);
-  record.writeUInt16LE(Math.round((thresholdDb - DYNAMICS_THRESHOLD_MIN) * 2), 6);
+  record.writeUInt16LE(thresholdWord(thresholdDb), 6);
   return record;
 }
 
@@ -1218,7 +1226,7 @@ export function encodeCompressorRecord(firmware: Firmware, values: CompressorVal
   record.writeUInt16LE(attackMs - 1, 2);
   record.writeUInt16LE(releaseMs - 1, 4);
   record.writeUInt16LE(kneeDb, 6);
-  record.writeUInt16LE(Math.round((thresholdDb - DYNAMICS_THRESHOLD_MIN) * 2), 8);
+  record.writeUInt16LE(thresholdWord(thresholdDb), 8);
   if (firmware === 'FIR408 V0113P') {
     const typeIndex = type ?? NaN;
     checkInteger(typeIndex, COMPRESSOR_TYPE_MAX, 'Compressor type');
@@ -1343,7 +1351,7 @@ export function decodePeqRecord(index: number, record: Buffer | null): PeqBand |
   };
 }
 
-export function encodePeqTarget(values: PeqValues, compact = false): Buffer {
+export function encodePeqTarget(values: PeqValues): Buffer {
   if (!values || typeof values !== 'object') throw new TypeError('Invalid PEQ values.');
   const { frequencyHz, gainDb, q, filterType, bypassed } = values;
   const frequency = encodeFrequency(frequencyHz, 'PEQ');
@@ -1358,8 +1366,8 @@ export function encodePeqTarget(values: PeqValues, compact = false): Buffer {
   const closerToNext = position.toFixed(10).slice(-10)[0] >= '5';
   const qRaw = MAX_PEQ_Q_RAW - Math.trunc(position + Number(closerToNext));
   const target = Buffer.from([0, 0, 0, 0, qRaw, type, Number(bypassed)]);
-  // The compact editor truncates the signed tenths before adding the offset.
-  const gain = compact ? Math.trunc(gainDb * 10) + PEQ_GAIN_OFFSET : Math.round((gainDb + 12) * 10);
+  // The original PEQ encoders truncate binary64 signed tenths before adding the offset.
+  const gain = Math.trunc(gainDb * 10) + PEQ_GAIN_OFFSET;
   target.writeUInt16LE(gain, 0);
   target.writeUInt16LE(frequency, 2);
   return target;

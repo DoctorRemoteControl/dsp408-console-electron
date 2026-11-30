@@ -16,10 +16,10 @@ for (const firmware of ['FIR408 V0113P', 'DSP408 V0104'] as const) {
     const compressor = (await controller.getCompressors()).at(-1)!;
     const limiter = (await controller.getLimiters())[7]!;
     assert.ok(gate.writable && compressor.writable && limiter.writable);
-    assert.equal((await controller.setPeq(11, 8, { ...eq, gainDb: 2, bypassed: true }, eq.revision)).status, 'verified');
-    assert.equal((await controller.setGate(3, { ...gate, attackMs: 101 }, gate.revision)).status, 'verified');
-    assert.equal((await controller.setCompressor(fir ? 3 : 11, { ...compressor, thresholdDb: -6 }, compressor.revision)).status, 'verified');
-    assert.equal((await controller.setLimiter(11, { ...limiter, kneeDb: 3 }, limiter.revision)).status, 'verified');
+    assert.equal((await controller.setPeq(11, 8, { ...eq, gainDb: 2.09, bypassed: true }, eq.revision)).status, 'verified');
+    assert.equal((await controller.setGate(3, { ...gate, thresholdDb: -0.49, attackMs: 101 }, gate.revision)).status, 'verified');
+    assert.equal((await controller.setCompressor(fir ? 3 : 11, { ...compressor, thresholdDb: -6.49 }, compressor.revision)).status, 'verified');
+    assert.equal((await controller.setLimiter(11, { ...limiter, thresholdDb: 0.49, kneeDb: 3 }, limiter.revision)).status, 'verified');
     const writes = () => peer.requests.filter(p => [0x33, 0x30, 0x3e, 0x3f].includes(p[3])).map(p => p.subarray(3).toString('hex'));
     assert.deepEqual(writes(), ['330b088c00aa00150001','3e03640009000900b400',
       fir ? '30030f00090063000400a800aa00a609' : '300b0f00090063000400a800',

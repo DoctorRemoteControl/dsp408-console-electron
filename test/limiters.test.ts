@@ -8,7 +8,7 @@ import { simulatedDsp } from './simulated-dsp.js';
 const out6 = 9;
 const classicRecord = Buffer.from('090063000400b400', 'hex');
 const firRecord = Buffer.concat([Buffer.from([0x0f, 0]), classicRecord]);
-const update = { thresholdDb: -80.25, ratio: 7, attackMs: 999, releaseMs: 3000, kneeDb: 12 };
+const update = { thresholdDb: -80.49, ratio: 7, attackMs: 999, releaseMs: 3000, kneeDb: 12 };
 
 async function fixture(t: TestContext, firmware: Firmware, behavior: 'normal' | 'bad-ack' | 'no-readback' | 'mismatch' = 'normal') {
   const fir = firmware === 'FIR408 V0113P';

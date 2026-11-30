@@ -66,7 +66,8 @@ function checked(result) {
   return result;
 }
 function number(value) {
-  if (typeof value !== "string" || !value.trim() || !Number.isFinite(Number(value)))
+  if (typeof value !== "string" || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value.trim()) ||
+      !Number.isFinite(Number(value)))
     throw failure("Invalid numeric setting.");
   return Number(value);
 }

@@ -73,9 +73,9 @@ for (const firmware of ['DSP204 V0104', 'DSP204 V0104P', 'DSP206 V0104', 'DSP206
     const gate = gates[1]!;
     const comp = compressors.at(-1)!;
     const limit = limiters.at(-1)!;
-    const gateChange = { ...gate, thresholdDb: -51.5, attackMs: 5, releaseMs: 110, holdMs: 45 };
-    const compChange = { ...comp, thresholdDb: -4.5, ratio: 3, attackMs: 15, releaseMs: 125, kneeDb: 5 };
-    const limitChange = { ...limit, thresholdDb: -3.5, attackMs: 20, releaseMs: 210, kneeDb: 6 };
+    const gateChange = { ...gate, thresholdDb: -51.99, attackMs: 5, releaseMs: 110, holdMs: 45 };
+    const compChange = { ...comp, thresholdDb: -4.99, ratio: 3, attackMs: 15, releaseMs: 125, kneeDb: 5 };
+    const limitChange = { ...limit, thresholdDb: -3.99, attackMs: 20, releaseMs: 210, kneeDb: 6 };
     assert.equal((await controller.setGate(1, gateChange, gate.revision)).status, 'verified');
     assert.equal((await controller.setCompressor(last, compChange, comp.revision)).status, 'verified');
     await hasLimit(true);

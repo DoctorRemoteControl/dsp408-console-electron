@@ -25,7 +25,11 @@ test("FIR408 over native TCP preserves Out8 gain, readback, preset and stale ses
     assert.equal((await host.describe()).outputs.at(-1), "Out8");
     const status = await host.request("status");
     assert.equal(status.channels.find((row) => row.id === "Out8").gain_db, 0);
-    const body = { channel: "Out8", value: "-12", settings_version: status.settings_version };
+    const body = { channel: "Out8", value: "-1.2e1", settings_version: status.settings_version };
+    for (const value of ["0x0a", "0b10", "0o10", "NaN", "1e309", ""]) {
+      await assert.rejects(host.request("gain", { method: "POST", body: { ...body, value } }), /invalid numeric/i);
+    }
+    assert.ok(!dsp.requests.some((packet) => packet[3] === 0x34));
     const confirmed = await host.request("gain", { method: "POST", body });
     assert.equal(confirmed.readback.gain_db, -12);
     await assert.rejects(host.request("gain", { method: "POST", body }), { httpStatus: 409 });

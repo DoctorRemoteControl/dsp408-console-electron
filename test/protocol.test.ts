@@ -281,6 +281,13 @@ test('rounds every decimal gain midpoint toward the higher wire step', () => {
   }
 });
 
+test('channel gain distinguishes a decimal midpoint from a representable input just below it', () => {
+  equal(gainWrite(fir, 0, -15.95).normalized, -15.9);
+  equal(gainWrite(fir, 0, -15.950000000000001).normalized, -16);
+  equal(gainWrite(v0104, 4, 6.05).normalized, 6.1);
+  equal(gainWrite(v0104, 4, 6.049999999999999).normalized, 6);
+});
+
 test('a channel label requires all eight bytes, even if only the padding is missing', () => {
   const first = Buffer.alloc(50);
   Buffer.from('VOC ').copy(first, 46);

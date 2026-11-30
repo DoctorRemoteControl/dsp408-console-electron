@@ -8,7 +8,7 @@ import { simulatedDsp } from './simulated-dsp.js';
 const record = Buffer.from('7800aa001500', 'hex');
 const ack = encodeFrame(Buffer.from([1, 0, 1, 1]));
 
-test('PEQ selectors follow OpenWrt at gain and Q boundaries', () => {
+test('PEQ selectors match the original gain and Q encoders at their boundaries', () => {
   const common = { gainDb: -11.55, filterType: 'peak', bypassed: false } as const;
   for (const [frequencyHz, q, frequencyRaw, qRaw] of [
     [1011.6194403019225, 1.30, 170, 21],
@@ -16,7 +16,16 @@ test('PEQ selectors follow OpenWrt at gain and Q boundaries', () => {
     [19.686266, 1.360087734436392, 0, 21],
   ]) {
     const target = encodePeqTarget({ ...common, frequencyHz, q });
-    assert.deepEqual([target.readUInt16LE(0), target.readUInt16LE(2), target[4]], [4, frequencyRaw, qRaw]);
+    assert.deepEqual([target.readUInt16LE(0), target.readUInt16LE(2), target[4]], [5, frequencyRaw, qRaw]);
+  }
+});
+
+test('PEQ gain truncates signed tenths before biasing across its entire range', () => {
+  const band = { frequencyHz: 1000, q: 1.4, filterType: 'peak', bypassed: false } as const;
+  for (let hundredths = -1200; hundredths <= 1200; hundredths++) {
+    const gainDb = hundredths / 100;
+    assert.equal(encodePeqTarget({ ...band, gainDb }).readUInt16LE(0),
+      120 + Math.trunc(hundredths / 10), String(gainDb));
   }
 });
 

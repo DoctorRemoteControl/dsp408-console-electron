@@ -7,7 +7,7 @@ import { simulatedDsp } from './simulated-dsp.js';
 
 const classic = 'DSP408 V0104';
 const fir = 'FIR408 V0113P';
-const change = { thresholdDb: -80.25, ratio: 15, attackMs: 999, releaseMs: 3000, kneeDb: 12, frequencyHz: null, type: null };
+const change = { thresholdDb: -80.49, ratio: 15, attackMs: 999, releaseMs: 3000, kneeDb: 12, frequencyHz: null, type: null };
 const firChange = { ...change, frequencyHz: 1000, type: 9 };
 
 async function fixture(t: TestContext, firmware: Firmware, behavior: 'normal' | 'bad-ack' | 'no-readback' | 'changed-context' = 'normal') {
