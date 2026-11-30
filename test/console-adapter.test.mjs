@@ -260,3 +260,69 @@ test("USB crossover keeps a pass with unknown Q read-only while the other pass a
     await host.disconnect();
   }
 });
+
+for (const op of ["links-json", "link-edit-capabilities"]) {
+  test(`a cold Mini ${op} read uses the physical link groups`, async () => {
+    const firmware = "4x4MINI V010";
+    const image = new MiniPresetSimulation(firmware).read();
+    const channels = ["InA", "InB", "InC", "InD", "Out1", "Out2", "Out3", "Out4"]
+      .map((name, index) => ({ name, index }));
+    const state = { firmware, phase: "connected", transport: "usb", channels, linkEditEndpoint: "usb:mini" };
+    const host = createHost({
+      getSnapshot: () => state,
+      getMiniSettings: () => ({ ...state, channels: channels.map((c, i) => ({ ...c, linkGroup: image.linkGroups[i] })) })
+    }, storage(), storage());
+    const links = await host.request(op);
+    assert.deepEqual([...links.inputs, ...links.outputs].map(row => row.state), Array(8).fill("independent"));
+  });
+}
+
+function presetHost(occupied) {
+  const state = { firmware: "DSP408 V0104", phase: "connected", transport: "tcp", channels: [] };
+  const dir = { active: { slot: 2, name: "Console" }, slots: [
+    { slot: 1, name: null, occupied, revision: "00".repeat(14) }
+  ] };
+  const writes = [];
+  const host = createHost({
+    getSnapshot: () => state,
+    getPresets: () => dir,
+    storePreset(...args) { writes.push(args); return {status: "verified"}; },
+    recallPreset(...args) { writes.push(args); return {status: "verified"}; }
+  }, storage(), storage());
+  return {host, dir, writes};
+}
+
+for (const [op, occupied] of [["preset-store", false], ["preset-store", true], ["preset-recall", true]]) {
+  test(`${op} passes the checked raw revision for a blank ${occupied ? "occupied" : "empty"} LAN slot`, async () => {
+    const {host, writes} = presetHost(occupied);
+    const dir = await host.request("presets-json");
+    const row = dir.slots[0];
+    const body = Object.fromEntries(new URLSearchParams(op === "preset-store"
+      ? {value: row.slot, arg1: "Saved", arg2: row.name, settings_version: dir.settings_version}
+      : {value: row.slot, arg1: row.name, settings_version: dir.settings_version}));
+    const result = await host.request(op, {method: "POST", body});
+    assert.equal(result.outcome, "verified");
+    assert.deepEqual(writes, [op === "preset-store" ? [1, "Saved", "00".repeat(14), occupied] : [1, "00".repeat(14)]]);
+  });
+}
+
+test("a preset directory revision changes with the active selector or live name", async () => {
+  const {host, dir} = presetHost(false);
+  const first = await host.request("presets-json");
+  dir.active.slot++;
+  const second = await host.request("active-preset-slot");
+  assert.notEqual(first.settings_version, second.settings_version);
+  dir.active.name = "Other";
+  const third = await host.request("preset-name-json", {query: {value: "active"}});
+  assert.notEqual(second.settings_version, third.settings_version);
+});
+
+test("an intervening external recall invalidates a checked preset save", async () => {
+  const {host, dir, writes} = presetHost(false);
+  const before = await host.request("presets-json");
+  dir.active.slot++;
+  await assert.rejects(host.request("preset-store", {method: "POST", body: {
+    value: "U01", arg1: "Saved", arg2: before.slots[0].name, settings_version: before.settings_version
+  }}), {httpStatus: 409});
+  assert.deepEqual(writes, []);
+});

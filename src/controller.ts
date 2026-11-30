@@ -18,7 +18,7 @@ import {
   encodeCrossoverTarget, encodeFirGeneratorTarget, expectedCompactPeqState, encodeFirMode, encodeGateRecord, encodeLimiterRecord, encodePeqTarget,
   encodePresetName, FIR_EXPORT_TAPS, FIR_GENERATOR_RECORD_SIZE, FIR408_V0115P, FIR_WINDOW_TAPS,
   firGeneratorBlocks, firGeneratorWrite,
-  firModeLocation, firWindowRequest, gainWrite,
+  firModeLocation, firWindowRequest, gainAddress, gainWrite,
   gateBlocks, gateChannels, GATE_RECORD_SIZE,
   identifyFirmware, isAck, isCompactClassicFirmware, isFirWindowReply, isMeterOnlyFirmware, isMiniFirmware, isPresetNameAck, isReply, isUnlinkedChannel, limiterBlocks,
   limiterRecordSize, matrixBlocks, matrixGainWrite, matrixOutputIndices,
@@ -134,7 +134,8 @@ function validateTarget(target: ConnectionTarget): ConnectionTarget {
 
 function permitsWrite(session: ReadySession, index: number, parameter: 'gain' | 'mute'): boolean {
   return session.kind === 'tcp' ||
-    (parameter === 'gain' && session.transport.usbGainWritable === true && session.linkGroups?.[index]?.members.length === 1);
+    (parameter === 'gain' && session.transport.usbGainWritable === true &&
+      session.linkGroups?.every(Boolean) === true && session.linkGroups[index]?.members.length === 1);
 }
 
 function permitsFilterWrite(session: Session, firmware: Firmware): boolean {
@@ -224,6 +225,11 @@ export class DesktopController {
     const session = this.readySession(true, 'scalar');
     if (supportsCompactScalars(session.firmware)) return this.applyCompactScalar(session, index, 'gain', value, baseline);
     const command = gainWrite(session.firmware, index, value);
+    if (session.kind === 'usb') {
+      if (!session.transport.usbGainWritable) throw new Error('This setting is read-only over USB.');
+      // Capture the displayed gain before queueing so simultaneous edits cannot share a revision.
+      return this.applyUsbGain(session, index, command.payload, baseline ?? this.state.channels[index].gainDb);
+    }
     return this.apply(session, index, 'gain', command.payload, command.normalized, baseline);
   }
 
@@ -576,6 +582,7 @@ export class DesktopController {
       }
       const activeSlot = await this.readPresetSelector(session);
       const block = await this.readBlock(session.transport, session.firmware, 0);
+      if (await this.readPresetSelector(session) !== activeSlot) throw new Error('The active preset changed during the directory read.');
       const activeName = mini ? miniName(block.subarray(2, 16)).trimEnd() : decodeActivePresetName(new Map([[0, block]]));
       if (mini) {
         this.assertActive(session);
@@ -1228,24 +1235,57 @@ export class DesktopController {
     });
   }
 
+  private async applyUsbGain(session: ReadySession, index: number, payload: Buffer, reviewed: number | null): Promise<Snapshot> {
+    const address = gainAddress(session.firmware, index);
+    const block = Math.floor(address / BLOCK_SIZE), offset = address % BLOCK_SIZE;
+    const blocks = [...new Set([block, ...channelLinkBlocks(session.firmware)])];
+    const read = () => this.readConfigurationBlocks(session, blocks);
+    return this.enqueue(session, async () => {
+      const before = await this.readStoredConfiguration(session, 'channel gain', read);
+      const groups = readChannelLinkGroups(session.firmware, before);
+      session.linkGroups = groups;
+      if (groups.includes(null) || groups[index]?.members.length !== 1) {
+        this.updateSnapshot(session, this.state.message);
+        throw new Error('Linked channels or invalid link settings prevent gain edits.');
+      }
+      const current = decodeChannelSettings(session.firmware, index, before).gainDb;
+      if (current === null || current !== reviewed) {
+        session.blocks.set(block, before.get(block)!);
+        this.updateSnapshot(session, STALE_SCALAR);
+        throw new Error(STALE_SCALAR);
+      }
+
+      const actual = await this.writeAndReadBack(session, payload, async () => {
+        const after = await read();
+        for (const [selector, previous] of before) {
+          const bytes = Buffer.from(after.get(selector)!);
+          // Check the two gain bytes separately to report an unchanged gain after an ACK.
+          if (selector === block) bytes.set(previous.subarray(offset, offset + 2), offset);
+          if (!bytes.equals(previous)) throw new Error('A neighboring setting changed during the gain write.');
+        }
+        return after.get(block)!;
+      }, REQUEST_TIMEOUT, 'The gain or neighboring settings could not be verified. Reconnect and check the stored values.');
+      session.blocks.set(block, actual);
+      if (!payload.subarray(5).equals(actual.subarray(offset, offset + 2))) {
+        this.updateSnapshot(session, CHANGE_MISMATCH);
+        throw new Error(CHANGE_MISMATCH);
+      }
+      this.updateSnapshot(session, null);
+      return this.state;
+    });
+  }
+
   private async apply(session: ReadySession, index: number, parameter: 'gain' | 'mute',
     payload: Buffer, expected: number | boolean, baseline?: number | boolean): Promise<Snapshot> {
-    if (!permitsWrite(session, index, parameter)) {
-      if (parameter === 'gain' && session.transport.usbGainWritable) throw new Error('Linked channels or invalid link settings prevent gain edits.');
-      throw new Error('This setting is read-only over USB.');
-    }
+    if (!permitsWrite(session, index, parameter)) throw new Error('This setting is read-only over USB.');
     const block = parameterBlock(session.firmware, index, parameter);
-    // Native IPC callers can omit the displayed value. Preserve the current
-    // snapshot before queueing so simultaneous USB edits cannot share a revision.
-    const reviewed = baseline ?? (session.kind === 'usb' ? this.state.channels[index].gainDb : undefined);
     return this.enqueue(session, async () => {
-      if (reviewed !== undefined) {
-        const read = () => this.readBlock(session.transport, session.firmware, block);
-        const data = session.kind === 'usb' ? await this.readStoredConfiguration(session, 'channel gain', read) : await read();
+      if (baseline !== undefined) {
+        const data = await this.readBlock(session.transport, session.firmware, block);
         this.assertActive(session);
         session.blocks.set(block, data);
         const actual = decodeChannelSettings(session.firmware, index, session.blocks);
-        if ((parameter === 'gain' ? actual.gainDb : actual.muted) !== reviewed) {
+        if ((parameter === 'gain' ? actual.gainDb : actual.muted) !== baseline) {
           this.updateSnapshot(session, STALE_SCALAR);
           throw new Error(STALE_SCALAR);
         }
@@ -1254,7 +1294,7 @@ export class DesktopController {
       if ((parameter === 'gain' ? channel.gainDb : channel.muted) === null) {
         throw new Error('No reliable starting value is available for this channel.');
       }
-      const readback = await this.writeWithUsbLinkCheck(session, index, payload,
+      const readback = await this.writeAndReadBack(session, payload,
         () => this.readBlock(session.transport, session.firmware, block));
       session.blocks.set(block, readback);
       const values = decodeChannelSettings(session.firmware, index, session.blocks);
@@ -1289,7 +1329,9 @@ export class DesktopController {
       const before = await this.readStoredConfiguration(session, 'routing matrix', readCurrent);
       const observed = decodeMatrixRow(index, before.row);
       if (before.row.toString('hex') !== revision) return { status: 'stale', row: observed };
-      if (!observed) throw new Error('No reliable starting value is available for this routing row.');
+      if (!observed || observed.gainsDb.includes(null)) {
+        throw new Error('No reliable starting value is available for this routing row.');
+      }
 
       const expected = Buffer.from(before.row);
       change.value.copy(expected, change.offset);

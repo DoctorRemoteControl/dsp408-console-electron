@@ -157,9 +157,13 @@ function validateRequest(command: Buffer, miniConfirmed: boolean, miniLinks: boo
     case 0x12:
       if (miniLinks && command.length === 4) return;
       break;
-    case 0x3b:
-      if (miniLinks && command.length === 6 && command[4] < 8 && command[5] < 16) return;
+    case 0x3b: {
+      const selector = command[4], mask = command[5];
+      const self = 1 << (selector % 4);
+      if (miniLinks && command.length === 6 && selector < 8 && mask < 16 &&
+          (mask === 0 || ((mask & self) !== 0 && (mask & (self - 1)) === 0))) return;
       break;
+    }
     case 0x30:
       if (processingFirmware && compressorChannels(processingFirmware).includes(command[4]) &&
           decodeCompressorRecord(processingFirmware, command[4], command.subarray(5), true)?.writable) return;

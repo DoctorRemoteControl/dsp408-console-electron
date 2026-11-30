@@ -69,7 +69,11 @@ for (const firmware of ['DSP408 V0104', 'FIR408 V0113P'] as const) {
     image.writeUInt16LE(281, rowAddress(6) + 8);
     if (fir) image[rowAddress(7)] = 0x10;
     const invalid = await controller.getMatrix();
-    assert.equal(invalid[2], null);
+    assert.deepEqual(invalid[2]?.gainsDb, [0, -1, -20, null]);
+    assert.equal(invalid[2]?.mask, 9);
+    const reviewed = invalid[2]!.revision;
+    await assert.rejects(controller.setRoute(6, 6, reviewed), /reliable|read the routing row/i);
+    assert.ok(!commands(start).some(([cmd]) => cmd === 0x3a));
     if (fir) assert.equal(invalid[3], null);
     assert.deepEqual(invalid[1], matrix[1]);
   });

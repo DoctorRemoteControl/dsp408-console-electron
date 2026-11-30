@@ -493,10 +493,14 @@ function readConfigurationField(
   return field;
 }
 
-export function parameterBlock(firmware: Firmware, channel: number, parameter: 'gain' | 'mute'): number {
-  const profile = profileFor(firmware);
+export function gainAddress(firmware: Firmware, channel: number): number {
   checkInteger(channel, CHANNEL_COUNT - 1, 'Channel');
-  return parameter === 'mute' ? MUTE_BLOCK : Math.floor(profile.gainAddresses[channel] / BLOCK_SIZE);
+  return profileFor(firmware).gainAddresses[channel];
+}
+
+export function parameterBlock(firmware: Firmware, channel: number, parameter: 'gain' | 'mute'): number {
+  const address = gainAddress(firmware, channel);
+  return parameter === 'mute' ? MUTE_BLOCK : Math.floor(address / BLOCK_SIZE);
 }
 
 export function gainDb(raw: number): number {
@@ -935,22 +939,16 @@ export function readMatrixRecord(
 }
 
 export function decodeMatrixRow(index: number, record: Buffer | null): MatrixRow | null {
-  if (!record) return null;
-  if (record.length === 6) {
-    const mask = record.readUInt16LE(0);
-    const gainA = record.readUInt16LE(2);
-    const gainB = record.readUInt16LE(4);
-    if (mask > 3 || Math.max(gainA, gainB) > MATRIX_MAX_GAIN_RAW) return null;
-    return { index, mask, gainsDb: [gainDb(gainA), gainDb(gainB)], revision: record.toString('hex') };
+  if (!record || (record.length !== 6 && record.length !== MATRIX_REVISION_SIZE)) return null;
+  const compact = record.length === 6;
+  const mask = compact ? record.readUInt16LE(0) : record[0];
+  if (mask > (compact ? 3 : MATRIX_MAX_MASK)) return null;
+  const gainsDb = [];
+  for (let offset = compact ? 2 : 1; offset < record.length; offset += 2) {
+    const raw = record.readUInt16LE(offset);
+    gainsDb.push(raw <= MATRIX_MAX_GAIN_RAW ? gainDb(raw) : null);
   }
-  if (record.length !== MATRIX_REVISION_SIZE) return null;
-  const mask = record[0];
-  const gains = [record.readUInt16LE(1), record.readUInt16LE(3), record.readUInt16LE(5), record.readUInt16LE(7)] as const;
-  if (mask > MATRIX_MAX_MASK || gains.some(raw => raw > MATRIX_MAX_GAIN_RAW)) return null;
-  return {
-    index, mask, gainsDb: [gainDb(gains[0]), gainDb(gains[1]), gainDb(gains[2]), gainDb(gains[3])],
-    revision: record.toString('hex'),
-  };
+  return { index, mask, gainsDb, revision: record.toString('hex') };
 }
 
 export interface MatrixChange {
@@ -1390,8 +1388,9 @@ export function decodeChannelSettings(
   blocks: ReadonlyMap<number, Uint8Array>,
 ): { gainDb: number | null; muted: boolean | null } {
   const profile = profileFor(firmware);
-  const gainData = blocks.get(parameterBlock(firmware, channel, 'gain'));
-  const gainOffset = profile.gainAddresses[channel] % BLOCK_SIZE;
+  const address = gainAddress(firmware, channel);
+  const gainData = blocks.get(Math.floor(address / BLOCK_SIZE));
+  const gainOffset = address % BLOCK_SIZE;
   const raw = gainData && gainData.length >= gainOffset + 2 ? uint16(gainData, gainOffset) : null;
 
   const muteData = blocks.get(MUTE_BLOCK);

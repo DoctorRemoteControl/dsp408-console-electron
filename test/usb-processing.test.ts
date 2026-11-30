@@ -54,11 +54,10 @@ test('FIR408 HID gain verifies each independent input and output against its add
     assert.equal(snapshot.channels[index].gainDb, gain);
     const packets = peer.requests.slice(start).filter(p => p[3] !== 0x40);
     const block = Math.floor(address / 50);
-    const bank = index < 4 ? peer.links.slice(0, 4) : peer.links.slice(4);
-    const linkReads = [...new Set(bank.map(link => Math.floor(link / 50)))].map(b => [0x27, b]);
+    const reads = [...new Set([block, ...peer.links.map(link => Math.floor(link / 50))])].map(b => [0x27, b]);
     const raw = index < 4 ? 2 * (gain + 60) : gain * 10 + 280;
     assert.deepEqual(packets.map(p => [...p.subarray(3)]), [
-      [0x27, block], ...linkReads, [0x34, index, raw & 255, raw >>> 8], [0x27, block], ...linkReads
+      ...reads, [0x34, index, raw & 255, raw >>> 8], ...reads
     ]);
     assert.equal(peer.image.readUInt16LE(address), raw);
   }
@@ -85,6 +84,29 @@ test('FIR408 HID gain verifies each independent input and output against its add
   await assert.rejects(controller.setGain(0, -20), /read back|link|verif/i);
   assert.equal(writes(), 14);
   assert.equal(controller.getSnapshot().phase, 'error');
+});
+
+for (const address of [148, 674, 670]) {
+  test(`FIR408 HID gain rejects another change at byte ${address} after the ACK`, async t => {
+    const peer = usbProcessingPeer('FIR408 V0113P');
+    const controller = new DesktopController(async () => peer.open());
+    t.after(() => controller.disconnect());
+    await controller.connect({ transport: 'usb', devicePath: '/dev/hidraw9' });
+    peer.changeAfterWrite = () => { peer.image[address] ^= 1; };
+    await assert.rejects(controller.setGain(0, -6), /read back|verified|neighbor/i);
+    assert.equal(peer.requests.filter(p => p[3] === 0x34).length, 1);
+    assert.equal(controller.getSnapshot().phase, 'error');
+  });
+}
+
+test('FIR408 HID gain requires a valid opposite link bank before sending', async t => {
+  const peer = usbProcessingPeer('FIR408 V0113P');
+  const controller = new DesktopController(async () => peer.open());
+  t.after(() => controller.disconnect());
+  await controller.connect({ transport: 'usb', devicePath: '/dev/hidraw9' });
+  peer.image.writeUInt16LE(0, 674);
+  await assert.rejects(controller.setGain(0, -6), /link/i);
+  assert.equal(peer.requests.filter(p => p[3] === 0x34).length, 0);
 });
 
 test('FIR408 USB verifies both crossover passes, retained Q and the signal path on each independent output', async t => {

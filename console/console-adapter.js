@@ -300,6 +300,12 @@ export function createHost(api = globalThis.dsp408, store = globalThis.localStor
     if (!previous || previous.version !== version) throw stale();
     return previous.rows;
   }
+  function presetRevision(dir) {
+    return revision("presets-json", {
+      active: dir.active,
+      slots: dir.slots.map((r) => ({ slot: r.slot, name: r.name ?? "", occupied: r.occupied, revision: r.revision }))
+    });
+  }
   function clear() {
     epoch++;
     reads.clear();
@@ -481,7 +487,7 @@ export function createHost(api = globalThis.dsp408, store = globalThis.localStor
           })),
           settings_version: revision(
             op,
-            Object.fromEntries(rows.filter(Boolean).map((r) => [ids[r.index], r.revision]))
+            Object.fromEntries(rows.filter(Boolean).map((r) => [ids[r.index], r.gainsDb?.includes(null) ? null : r.revision]))
           )
         };
       }
@@ -532,17 +538,14 @@ export function createHost(api = globalThis.dsp408, store = globalThis.localStor
       case "preset-name-json":
       case "active-preset-slot": {
         const dir = state.sim ?? (await api.getPresets());
-        const settings_version = revision(
-          "presets-json",
-          dir.slots.map((r) => ({ slot: r.slot, name: r.name, occupied: r.occupied, revision: r.revision }))
-        );
+        const settings_version = presetRevision(dir);
         const metadata = { ...common, settings_version, ...(state.sim ? { simulation_revision: dir.revision } : {}) };
         if (op === "active-preset-slot") return { ...metadata, slot: slotId(dir.active.slot) };
         if (op === "preset-name-json") {
           if (q.value === "active") return { ...metadata, slot: "active", name: dir.active.name };
           const slot = dir.slots.find((r) => slotId(r.slot) === q.value);
           if (!slot) throw failure("Invalid preset slot.");
-          return { ...metadata, slot: q.value, name: slot.name, available: slot.occupied };
+          return { ...metadata, slot: q.value, name: slot.name ?? "", available: slot.occupied };
         }
         return {
           ...metadata,
@@ -550,7 +553,7 @@ export function createHost(api = globalThis.dsp408, store = globalThis.localStor
           active_name: dir.active.name,
           slots: dir.slots
             .filter((r) => r.slot > 0)
-            .map((r) => ({ slot: slotId(r.slot), name: r.name, available: r.occupied }))
+            .map((r) => ({ slot: slotId(r.slot), name: r.name ?? "", available: r.occupied }))
         };
       }
       case "test-tone": {
@@ -705,7 +708,11 @@ export function createHost(api = globalThis.dsp408, store = globalThis.localStor
         return api.exportFirCoefficients(index, choice(body.language, ["en", "de"]));
       case "preset-store":
       case "preset-recall": {
-        const row = baseline("presets-json", version).find((r) => slotId(r.slot) === value);
+        const reviewed = baseline("presets-json", version);
+        const directory = await api.getPresets();
+        ensureCurrent();
+        if (presetRevision(directory) !== version) throw stale();
+        const row = reviewed.slots.find((r) => slotId(r.slot) === value);
         if (!row || ((op === "preset-store" || row.slot !== 0) && row.name !== (op === "preset-store" ? arg2 : arg1)))
           throw stale();
         checked(
@@ -810,7 +817,7 @@ export function createHost(api = globalThis.dsp408, store = globalThis.localStor
         miniModels.includes(state.firmware) &&
         !state.sim &&
         (dynamics[op] ||
-          ["crossovers-json", "matrix-json", "peq-json", "mini-links-json", "channel-status"].includes(op))
+          ["crossovers-json", "matrix-json", "peq-json", "mini-links-json", "links-json", "link-edit-capabilities", "channel-status"].includes(op))
       ) {
         state = await api.getMiniSettings();
         ensureCurrent();

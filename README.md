@@ -321,9 +321,10 @@ DSP206 and other firmware versions, see the profile table above.
 ## Linux USB
 
 DSP408 V0104 and FIR408 V0113P expose live meters and channel settings
-over USB. On FIR408 V0113P, the app confirms the exact firmware identity,
-checks the addressed channel gain and link bank, then verifies the gain and
-the link bank after the DSP acknowledges the edit.
+over USB. For a FIR408 V0113P gain edit, the app confirms the exact firmware
+identity, the displayed gain and both link banks. After the DSP acknowledges
+the edit, the app compares every byte of the gain block and the blocks for
+both link banks. Only the addressed gain word may change.
 
 The user running the application needs read and write access to the DSP's
 `/dev/hidrawN` node. A local administrator can grant temporary access to the

@@ -326,6 +326,12 @@ for (const model of ['4x4MINI V010', '4x4MINIPRO V010'] as const) {
     await assert.rejects(transport!.request(Buffer.from([0, 1, 3, 0x3b, 8, 1]), () => true), /Unsupported DSP USB request/);
     await assert.rejects(transport!.request(Buffer.from([0, 1, 3, 0x3b, 4, 16]), () => true), /Unsupported DSP USB request/);
     await assert.rejects(transport!.request(Buffer.from([0, 1, 4, 0x34, 11, 0, 1]), () => true), /read-only/);
+    const sent = requests.length;
+    for (const [selector, mask] of [[0, 2], [2, 5], [5, 4], [6, 5]]) {
+      await assert.rejects(transport!.request(Buffer.from([0, 1, 3, 0x3b, selector, mask]), () => true),
+        /Unsupported DSP USB request/);
+    }
+    assert.equal(requests.length, sent);
     requests.length = 0;
     const plan = await controller.planChannelLinkEdit('create', [7, 4]);
     assert.equal(plan.activeSlot, 30);

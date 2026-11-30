@@ -59,6 +59,12 @@ for (const firmware of ['DSP204 V0104', 'DSP204 V0104P', 'DSP206 V0104', 'DSP206
     for (const invalid of [1, 3, 4 + outputs]) await assert.rejects(controller.setRoute(invalid, 3, owner.row!.revision), /output channel/i);
     await assert.rejects(controller.setRoute(4, 4, owner.row!.revision), /route mask/i);
     await assert.rejects(controller.setMatrixGain(4, 2, -6, owner.row!.revision), /input/i);
+    storage.writeUInt16LE(281, 308);
+    const partial = (await controller.getMatrix())[0]!;
+    assert.deepEqual(partial?.gainsDb, [-20, null]);
+    assert.equal(partial.mask, 3);
+    await assert.rejects(controller.setMatrixGain(4, 0, -6, partial.revision), /reliable|read the routing row/i);
+    assert.equal(sent.length, 2);
     storage.writeUInt16LE(279, 308);
     const stale = await controller.setRoute(4, 0, owner.row!.revision);
     assert.equal(stale.status, 'stale');
