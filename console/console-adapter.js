@@ -73,6 +73,13 @@ function number(value) {
     throw failure("Invalid numeric setting.");
   return Number(value);
 }
+function wholeNumber(value) {
+  const result = number(value);
+  // Compare the entered decimal to the integer even when Number rounded away its fraction.
+  if (!Number.isInteger(result) || result < 0 || result > 65535 || !dbInRange(value, result, result))
+    throw failure("Expected an unsigned whole number.");
+  return result;
+}
 function dbSetting(value, control, min, max) {
   if (typeof value !== "string" || !dbInRange(value.trim(), min, max)) throw failure("Invalid numeric setting.");
   return storedDbStep(value.trim(), control);
@@ -626,7 +633,7 @@ export function createHost(api = globalThis.dsp408, store = globalThis.localStor
     }
     switch (op) {
       case "peq": {
-        const band = number(value) - 1;
+        const band = wholeNumber(value) - 1;
         const revision = baseline("peq-json" + id, version)[band];
         if (!revision) throw stale();
         const result = checked(
@@ -678,23 +685,23 @@ export function createHost(api = globalThis.dsp408, store = globalThis.localStor
         if (op === "gate") {
           values = {
             thresholdDb: dbSetting(value, "threshold", -90, 0),
-            attackMs: number(arg1),
-            releaseMs: number(arg2),
-            holdMs: number(arg3)
+            attackMs: wholeNumber(arg1),
+            releaseMs: wholeNumber(arg2),
+            holdMs: wholeNumber(arg3)
           };
         } else {
           const ratioPresent = op !== "limiter" || state.firmware === "FIR408 V0113P";
           values = {
             thresholdDb: dbSetting(value, "threshold", -90, 20),
-            ratio: ratioPresent ? number(arg1) : null,
-            attackMs: number(ratioPresent ? arg2 : arg1),
-            releaseMs: number(ratioPresent ? arg3 : arg2),
+            ratio: ratioPresent ? wholeNumber(arg1) : null,
+            attackMs: wholeNumber(ratioPresent ? arg2 : arg1),
+            releaseMs: wholeNumber(ratioPresent ? arg3 : arg2),
             kneeDb: kneeSetting(ratioPresent ? arg4 : arg3, ratioPresent)
           };
           if (op.endsWith("compressor"))
             Object.assign(values, {
               frequencyHz: op === "input-compressor" ? number(arg5) : null,
-              type: op === "input-compressor" ? number(arg6) : null
+              type: op === "input-compressor" ? wholeNumber(arg6) : null
             });
         }
         checked(await api[dynamics[scope][2]](index, values, revision));
@@ -713,7 +720,7 @@ export function createHost(api = globalThis.dsp408, store = globalThis.localStor
               window: windows.indexOf(choice(arg1, windows)),
               highPassHz: number(arg2),
               lowPassHz: number(arg3),
-              taps: number(arg4)
+              taps: wholeNumber(arg4)
             },
             rowRevision("fir-json")
           )
@@ -762,7 +769,7 @@ export function createHost(api = globalThis.dsp408, store = globalThis.localStor
         const result =
           op === "test-tone-source"
             ? await api.setTestToneSource(sources.indexOf(choice(value, sources)), before)
-            : await api.setTestToneSine(number(value), before);
+            : await api.setTestToneSine(wholeNumber(value), before);
         const actual = tone(result);
         actual.settings_version = revision("test-tone", [actual.source_raw, actual.sine_selector_raw]);
         return confirmed(actual);

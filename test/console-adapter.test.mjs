@@ -277,6 +277,13 @@ for (const firmware of ["FIR408 V0113P", "DSP408 V0104"]) {
       const body = { channel: "Out8", value: "1.49999999999999999999", settings_version,
         ...(fir ? { arg1: "15", arg2: "10", arg3: "100", arg4: "3" } :
           { arg1: "10", arg2: "100", arg3: "2.99999999999999999999" }) };
+      const attack = fir ? "arg2" : "arg1";
+      await assert.rejects(host.request("limiter", { method: "POST", body: {
+        ...body, [attack]: "9.999999999999999999999"
+      } }), { httpStatus: 400 });
+      assert.equal(peer.requests.filter(packet => packet[3] === 0x3f).length, 0);
+      // Exact integer values written in decimal or exponential notation remain valid.
+      body[attack] = "1.00e1";
       if (fir) {
         await assert.rejects(host.request("limiter", { method: "POST", body: { ...body, arg4: "3.00000000000000000001" } }),
           { httpStatus: 400 });
