@@ -53,11 +53,11 @@ async function exercise() {
       await input.locator(".strip-disclosure").click();
       if (i === 0) {
         const slider = input.getByRole("slider", { name: "Target gain for InA" });
-        await slider.fill("-12");
+        await slider.fill("-24.3");
         await input.getByRole("button", { name: "Apply gain to InA" }).click();
         await input.getByText(/Gain confirmed/).waitFor();
-        assert.equal(await slider.inputValue(), "-12");
-        assert.match(await input.locator(".gain-now").textContent(), /[−-]12/);
+        assert.equal(await slider.inputValue(), "-24.5");
+        assert.match(await input.locator(".gain-now").textContent(), /[−-]24\.5/);
       } else {
         await input.getByText("Gain is read-only on this channel").waitFor();
         assert.equal(await input.locator(".gain-form").isVisible(), false);
@@ -110,7 +110,7 @@ async function exercise() {
       await channel.selectOption("InD");
       await editDynamics("Gate", "gate", "Attack (ms)", "101");
       assert.deepEqual(await app.evaluate((_electron, id) => global.getFixtureWrites(id), name), [
-        ...(i === 0 ? ["3400a000", "320b2c01140c", "310baa00091d", "4c0b01", "4c0b00"] : []),
+        ...(i === 0 ? ["34004700", "320b2c01140c", "310baa00091d", "4c0b01", "4c0b00"] : []),
         i === 0 ? "3f0b0f00090063000300b400" : "3f0b090063000300b400", "330b088c00aa00150000",
         i === 0 ? "30030f00090063000400a800aa00a609" : "300b0f00090063000400a800", "3e03640009000900b400"
       ]);
