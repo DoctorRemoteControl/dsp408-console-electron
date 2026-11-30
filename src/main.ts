@@ -1,6 +1,6 @@
 import { app, BrowserWindow, dialog, ipcMain, type IpcMainInvokeEvent } from 'electron';
-import { mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, readdirSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { MiniPresetSimulation, type MiniSimulationAction } from './mini-simulation.js';
 import type { MiniFirmware } from './types.js';
@@ -218,9 +218,19 @@ async function openWindow(): Promise<void> {
     },
   });
   window = created;
+  // Chromium checks JSON module imports against connect-src. Limit file access to the packaged console.
+  const consoleDirectory = dirname(page);
+  const consoleFiles = new Set(readdirSync(consoleDirectory, { withFileTypes: true })
+    .filter(entry => entry.isFile()).map(entry => pathToFileURL(join(consoleDirectory, entry.name)).href));
+  created.webContents.session.webRequest.onBeforeRequest({ urls: ['file://*/*'] }, (details, callback) => {
+    const url = new URL(details.url);
+    url.search = '';
+    url.hash = '';
+    callback({ cancel: !consoleFiles.has(url.href) });
+  });
   created.webContents.session.webRequest.onHeadersReceived({ urls: ['file://*/*'] }, (details, callback) => {
     callback({ responseHeaders: { ...details.responseHeaders, 'Content-Security-Policy': [
-      "default-src 'self'; script-src 'self'; style-src 'self'; connect-src http://127.0.0.1:17840; object-src 'none'; frame-src 'none'",
+      "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https://api.openai.com/v1/responses http://127.0.0.1:17840; object-src 'none'; frame-src 'none'",
     ] } });
   });
   created.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));

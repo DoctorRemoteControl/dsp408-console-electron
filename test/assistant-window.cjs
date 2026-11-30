@@ -7,7 +7,7 @@ const { tmpdir } = require("node:os");
 const { join, resolve } = require("node:path");
 const { _electron } = require("playwright-core");
 
-test("the desktop renderer pairs only with the default loopback companion", { timeout: 15000 }, async context => {
+test("the desktop assistant connects only to the Responses endpoint and the loopback companion", { timeout: 15000 }, async context => {
   const traffic = [];
   const fixture = createServer((request, response) => {
     traffic.push([request.method, request.headers.origin]);
@@ -28,18 +28,43 @@ test("the desktop renderer pairs only with the default loopback companion", { ti
   });
   await new Promise((resolve, reject) => {
     fixture.once("error", reject);
-    fixture.listen(17840, "127.0.0.1", resolve);
+    fixture.listen(0, "127.0.0.1", resolve);
   });
   context.after(() => new Promise(resolve => fixture.close(resolve)));
   const profile = await mkdtemp(join(tmpdir(), "dsp408-companion-window-"));
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
+  // Keep the renderer URL and policy intact while leaving any running companion alone.
+  const companionMapping = "--host-resolver-rules=MAP 127.0.0.1:17840 127.0.0.1:" + fixture.address().port;
   const app = await _electron.launch({
-    executablePath: require("electron"), args: [resolve(__dirname, ".."), "--user-data-dir=" + profile], cwd: profile, env,
+    executablePath: require("electron"), args: [resolve(__dirname, ".."), "--user-data-dir=" + profile, companionMapping], cwd: profile, env,
   });
   context.after(async () => { await app.close(); await rm(profile, { recursive: true, force: true }); });
   const page = await app.firstWindow();
   await page.locator("#host-connect").waitFor();
+  const tools = await page.evaluate(async () =>
+    (await import("./assistant-tools.json", { with: { type: "json" } })).default);
+  assert(tools.some(tool => tool.name === "dsp_status"));
+  const outsideConsole = await page.evaluate(() => fetch("../package.json").then(() => true, () => false));
+  assert.equal(outsideConsole, false, "file requests are confined to the bundled console");
+
+  const openaiRequests = [];
+  await page.route("https://api.openai.com/**", route => {
+    openaiRequests.push(route.request().url());
+    return route.fulfill({ json: { id: "offline-fixture" } });
+  });
+  const direct = await page.evaluate(async () => {
+    const reply = await fetch("https://api.openai.com/v1/responses", {
+      method: "POST", credentials: "omit", redirect: "error",
+      headers: { Authorization: "Bearer fixture", "Content-Type": "application/json" }, body: "{}",
+    }).catch(() => null);
+    return reply?.ok && reply.json();
+  });
+  assert.deepEqual(direct, { id: "offline-fixture" });
+  const otherEndpoint = await page.evaluate(() => fetch("https://api.openai.com/v1/files").then(() => true, () => false));
+  assert.equal(otherEndpoint, false);
+  assert.deepEqual(openaiRequests, ["https://api.openai.com/v1/responses"]);
+
   const attached = await page.evaluate(async () => {
     const reply = await fetch("http://127.0.0.1:17840/v1/attach", {
       method: "POST", credentials: "omit", redirect: "error",
