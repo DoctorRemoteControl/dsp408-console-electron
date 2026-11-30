@@ -1,3 +1,5 @@
+import { dbInRange, storedDbStep } from "./db-steps.js";
+
 // Only the native IPC bridge knows how to open a DSP. This module translates
 // its confirmed records into the shared console's physical channel vocabulary.
 const ids = ["InA", "InB", "InC", "InD", "Out1", "Out2", "Out3", "Out4", "Out5", "Out6", "Out7", "Out8"];
@@ -70,6 +72,19 @@ function number(value) {
       !Number.isFinite(Number(value)))
     throw failure("Invalid numeric setting.");
   return Number(value);
+}
+function dbSetting(value, control, min, max) {
+  if (typeof value !== "string" || !dbInRange(value.trim(), min, max)) throw failure("Invalid numeric setting.");
+  return storedDbStep(value.trim(), control);
+}
+function kneeSetting(value, wholeOnly) {
+  if (typeof value !== "string" || !dbInRange(value.trim(), 0, 12)) throw failure("Invalid knee setting.");
+  const text = value.trim();
+  // The classic limiter accepts a fractional knee and truncates to its whole-dB position.
+  let whole = Math.floor(Number(text));
+  if (!dbInRange(text, whole, 12)) whole--;
+  if (wholeOnly && !dbInRange(text, whole, whole)) throw failure("Knee must be a whole number of dB.");
+  return whole;
 }
 function choice(value, values) {
   if (!values.includes(value)) throw failure("Invalid setting choice.");
@@ -584,7 +599,7 @@ export function createHost(api = globalThis.dsp408, store = globalThis.localStor
       const prop = channelProperties[op];
       if (baseline("status", version)[id]?.[prop] !== channel[prop]) throw stale();
       let result;
-      if (op === "gain") result = await api.setGain(index, number(value), channel.gainDb);
+      if (op === "gain") result = await api.setGain(index, dbSetting(value, "gain", -60, 12), channel.gainDb);
       if (op === "delay") result = await api.setDelay(index, number(value), channel.delayMs);
       if (op === "phase")
         result = await api.setPolarity(
@@ -621,7 +636,7 @@ export function createHost(api = globalThis.dsp408, store = globalThis.localStor
             {
               frequencyHz: number(arg1),
               q: number(arg2),
-              gainDb: number(arg3),
+              gainDb: dbSetting(arg3, "peq", -12, 12),
               filterType: arg4,
               bypassed: choice(arg5, ["on", "off"]) === "on"
             },
@@ -636,7 +651,7 @@ export function createHost(api = globalThis.dsp408, store = globalThis.localStor
         const input = (s) => profile.inputs.indexOf(choice(s, profile.inputs));
         const edit =
           op === "matrix-gain"
-            ? api.setMatrixGain(index, input(value), number(arg1), revision)
+            ? api.setMatrixGain(index, input(value), dbSetting(arg1, "matrix", -60, 0), revision)
             : api.setRoute(
                 index,
                 value === "off" ? 0 : value.split("+").reduce((mask, id) => mask | (1 << input(id)), 0),
@@ -662,7 +677,7 @@ export function createHost(api = globalThis.dsp408, store = globalThis.localStor
         let values;
         if (op === "gate") {
           values = {
-            thresholdDb: number(value),
+            thresholdDb: dbSetting(value, "threshold", -90, 0),
             attackMs: number(arg1),
             releaseMs: number(arg2),
             holdMs: number(arg3)
@@ -670,11 +685,11 @@ export function createHost(api = globalThis.dsp408, store = globalThis.localStor
         } else {
           const ratioPresent = op !== "limiter" || state.firmware === "FIR408 V0113P";
           values = {
-            thresholdDb: number(value),
+            thresholdDb: dbSetting(value, "threshold", -90, 20),
             ratio: ratioPresent ? number(arg1) : null,
             attackMs: number(ratioPresent ? arg2 : arg1),
             releaseMs: number(ratioPresent ? arg3 : arg2),
-            kneeDb: number(ratioPresent ? arg4 : arg3)
+            kneeDb: kneeSetting(ratioPresent ? arg4 : arg3, ratioPresent)
           };
           if (op.endsWith("compressor"))
             Object.assign(values, {

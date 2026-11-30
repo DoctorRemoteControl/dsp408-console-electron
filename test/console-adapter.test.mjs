@@ -25,13 +25,13 @@ test("FIR408 over native TCP preserves Out8 gain, readback, preset and stale ses
     assert.equal((await host.describe()).outputs.at(-1), "Out8");
     const status = await host.request("status");
     assert.equal(status.channels.find((row) => row.id === "Out8").gain_db, 0);
-    const body = { channel: "Out8", value: "-1.2e1", settings_version: status.settings_version };
+    const body = { channel: "Out8", value: "-1.5950000000000000001e1", settings_version: status.settings_version };
     for (const value of ["0x0a", "0b10", "0o10", "NaN", "1e309", ""]) {
       await assert.rejects(host.request("gain", { method: "POST", body: { ...body, value } }), /invalid numeric/i);
     }
     assert.ok(!dsp.requests.some((packet) => packet[3] === 0x34));
     const confirmed = await host.request("gain", { method: "POST", body });
-    assert.equal(confirmed.readback.gain_db, -12);
+    assert.equal(confirmed.readback.gain_db, -16);
     await assert.rejects(host.request("gain", { method: "POST", body }), { httpStatus: 409 });
     const peq = await host.request("peq-json", { query: { channel: "Out8" } });
     assert.equal(peq.bands.length, 9);
@@ -165,20 +165,48 @@ test("FIR Out8 PEQ change uses band nine and the review revision on the native w
       value: "9",
       arg1: "1000",
       arg2: "1",
-      arg3: "2",
+      arg3: "-1.999999999999999999e0",
       arg4: "low-shelf",
       arg5: "on",
       settings_version: peq.settings_version
     };
+    for (const arg3 of ["12.000000000000000001", "-12.000000000000000001"]) {
+      await assert.rejects(host.request("peq", { method: "POST", body: { ...body, arg3 } }), { httpStatus: 400 });
+    }
     const result = await host.request("peq", { method: "POST", body });
     assert.deepEqual(
       [result.readback.band, result.readback.type, result.readback.gain_db, result.readback.bypass],
-      [9, "low-shelf", 2, true]
+      [9, "low-shelf", -1.9, true]
     );
     await assert.rejects(host.request("peq", { method: "POST", body }), { httpStatus: 409 });
     const writes = peer.requests.filter((p) => p[3] === 0x33);
     assert.equal(writes.length, 1);
-    assert.deepEqual([...writes[0].subarray(4, 6)], [11, 8]);
+    assert.deepEqual([...writes[0].subarray(4, 8)], [11, 8, 101, 0]);
+  } finally {
+    await host.disconnect();
+    await peer.close();
+  }
+});
+
+test("FIR routing preserves the first decimal digit of a typed matrix gain before native IPC", async () => {
+  const { encodeFrame } = await import("../dist/src/protocol.js");
+  const image = Buffer.alloc(1556);
+  const peer = await simulatedDsp("FIR408 V0113P", "normal", (packet, reply) => {
+    if (packet[3] === 0x41) packet.copy(image, 578, 6, 8); // Out1, InA
+    if (packet[3] !== 0x27) return reply;
+    const block = image.subarray(packet[4] * 50, packet[4] * 50 + 50);
+    return encodeFrame(Buffer.concat([Buffer.from([1, 0, block.length + 2, 0x24, packet[4]]), block]));
+  });
+  const controller = new DesktopController();
+  const host = createHost(controller, storage(), storage());
+  try {
+    await host.connect({ transport: "tcp", address: peer.target.host, port: peer.target.port });
+    const { settings_version } = await host.request("matrix-json");
+    const body = { channel: "Out1", value: "InA", arg1: "-8.999999999999999999e-1", settings_version };
+    await host.request("matrix-gain", { method: "POST", body });
+    const { outputs } = await host.request("matrix-json");
+    assert.equal(outputs[0].inputs[0].gain_db, -0.8);
+    assert.deepEqual(peer.requests.filter(packet => packet[3] === 0x41).map(packet => packet.readUInt16LE(6)), [272]);
   } finally {
     await host.disconnect();
     await peer.close();
@@ -236,6 +264,33 @@ test("direct USB processing capabilities follow the native identity check, chann
   state.firmware = "DSP408 V0104P";
   assert.deepEqual((await host.describe()).writes, []);
 });
+
+for (const firmware of ["FIR408 V0113P", "DSP408 V0104"]) {
+  test(`${firmware} USB thresholds and knees preserve the decimal entry through to readback`, async () => {
+    const fir = firmware === "FIR408 V0113P";
+    const peer = usbProcessingPeer(firmware);
+    const controller = new DesktopController(async () => peer.open());
+    const host = createHost(controller, storage(), storage());
+    try {
+      await host.connect({ transport: "usb", id: "/dev/hidraw9" });
+      const { settings_version } = await host.request("limiters-json");
+      const body = { channel: "Out8", value: "1.49999999999999999999", settings_version,
+        ...(fir ? { arg1: "15", arg2: "10", arg3: "100", arg4: "3" } :
+          { arg1: "10", arg2: "100", arg3: "2.99999999999999999999" }) };
+      if (fir) {
+        await assert.rejects(host.request("limiter", { method: "POST", body: { ...body, arg4: "3.00000000000000000001" } }),
+          { httpStatus: 400 });
+      }
+      await host.request("limiter", { method: "POST", body });
+      const { outputs } = await host.request("limiters-json");
+      const confirmed = outputs.at(-1);
+      assert.deepEqual([confirmed.threshold_db, confirmed.knee_db], [1, fir ? 3 : 2]);
+      assert.deepEqual(peer.requests.filter(packet => packet[3] === 0x3f).map(packet => packet.readUInt16LE(fir ? 13 : 11)), [182]);
+    } finally {
+      await host.disconnect();
+    }
+  });
+}
 
 test("USB crossover keeps a pass with unknown Q read-only while the other pass accepts a checked edit", async () => {
   const peer = usbProcessingPeer("FIR408 V0113P");
