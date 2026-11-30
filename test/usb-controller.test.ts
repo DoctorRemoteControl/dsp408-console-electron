@@ -264,7 +264,7 @@ for (const firmware of ['4x4MINI V010', '4x4MINIPRO V010'] as const) {
     assert.ok(refreshed.channels.slice(0, 4).every(channel => channel.linkGroup === null));
     assert.deepEqual(refreshed.channels[7].linkGroup, channels[7].linkGroup);
     const directory = await controller.getPresets();
-    assert.deepEqual(directory.active, { slot: 30, name: ' Live' });
+    assert.deepEqual(directory.active, { slot: 30, name: ' Live', revision: config.subarray(2, 16).toString('hex') });
     assert.equal(directory.slots.length, 31);
     assert.deepEqual(directory.slots.slice(29).map(s => [s.occupied, s.name]), [[false, 'Default Preset'], [true, 'Main Hall']]);
     assert.deepEqual(requests.filter(r => r[3] === 0x29).map(r => r[4]), Array.from({ length: 30 }, (_, i) => i));

@@ -41,7 +41,7 @@ import type {
   LimiterEditResult, LimiterState, LimiterValues,
   MatrixEditResult, MatrixRow, MiniInputFlags,
   PeqBand, PeqEditResult, PeqValues,
-  PresetChangeResult, PresetDirectory, PresetSlot, Snapshot, TestToneSource, TestToneState, TransportKind,
+  PresetChangeResult, PresetDirectory, PresetSlot, ReviewedActivePreset, Snapshot, TestToneSource, TestToneState, TransportKind,
 } from './types.js';
 
 const CHANNELS = ['InA', 'InB', 'InC', 'InD', 'Out1', 'Out2', 'Out3', 'Out4', 'Out5', 'Out6', 'Out7', 'Out8'];
@@ -571,38 +571,43 @@ export class DesktopController {
   async getPresets(): Promise<PresetDirectory> {
     const mini = isMiniFirmware(this.live?.firmware ?? null);
     const session = mini ? this.readySession(false, 'mini') : this.lanSession(false);
-    return this.enqueue(session, () => this.readStoredConfiguration(session, 'preset directory', async () => {
-      const occupancy = await this.readPresetOccupancy(session);
-      const slots = [describePreset(0, true, FACTORY_PRESET_NAME)];
-      for (const [index, flag] of occupancy.entries()) {
-        const name = await this.readPresetName(session, index);
-        const slot = describePreset(index + 1, flag === 0xff, name);
-        if (mini) slots.push({ ...slot, name: miniName(name, true).trimEnd() });
-        else slots.push(slot);
-      }
-      const activeSlot = await this.readPresetSelector(session);
-      const block = await this.readBlock(session.transport, session.firmware, 0);
-      if (await this.readPresetSelector(session) !== activeSlot) throw new Error('The active preset changed during the directory read.');
-      const activeName = mini ? miniName(block.subarray(2, 16)).trimEnd() : decodeActivePresetName(new Map([[0, block]]));
+    return this.enqueue(session, async () => {
+      const { slots, active, changed } = await this.readStoredConfiguration(session, 'preset directory', async () => {
+        const slot = await this.readPresetSelector(session);
+        const rawName = await this.readWorkingPresetName(session);
+        const occupancy = await this.readPresetOccupancy(session);
+        const slots = [describePreset(0, true, FACTORY_PRESET_NAME)];
+        for (const [index, flag] of occupancy.entries()) {
+          const name = await this.readPresetName(session, index);
+          const entry = describePreset(index + 1, flag === 0xff, name);
+          slots.push(mini ? { ...entry, name: miniName(name, true).trimEnd() } : entry);
+        }
+        const finalName = await this.readWorkingPresetName(session);
+        const finalSlot = await this.readPresetSelector(session);
+        const name = mini ? miniName(rawName).trimEnd() : decodeName(rawName);
+        return {
+          slots, active: { slot, name, revision: rawName.toString('hex') },
+          changed: slot !== finalSlot || !rawName.equals(finalName),
+        };
+      });
+      this.assertActive(session);
+      if (changed) throw new Error('The active preset changed during the directory read. Read the preset directory again.');
       if (mini) {
-        this.assertActive(session);
-        session.activePreset = { slot: activeSlot, name: activeName };
+        session.activePreset = { slot: active.slot, name: active.name };
         this.updateSnapshot(session, this.state.message);
       }
-      return { active: { slot: activeSlot, name: activeName }, slots };
-    }));
+      return { active, slots };
+    });
   }
 
-  async recallPreset(slot: number, expectedRevision: string): Promise<PresetChangeResult> {
+  async recallPreset(slot: number, expectedRevision: string, reviewedActive?: ReviewedActivePreset): Promise<PresetChangeResult> {
     const session = this.lanSession();
     const payload = presetRecallRequest(session.firmware, slot);
     if (!isPresetRevision(expectedRevision)) throw new Error('Read the preset slot before recalling it.');
 
     return this.runPresetChange(session, 'recall', async () => {
-      const current = slot === 0
-        ? describePreset(0, true, FACTORY_PRESET_NAME)
-        : await this.readStoredConfiguration(session, 'preset directory', () => this.readUserPresetSlot(session, slot));
-      if (!current.occupied || current.revision !== expectedRevision) {
+      const { current, matches } = await this.checkPresetBeforeWrite(session, slot, expectedRevision, true, reviewedActive);
+      if (!matches) {
         return { status: 'stale', slot: current, snapshot: this.state };
       }
 
@@ -617,7 +622,9 @@ export class DesktopController {
     });
   }
 
-  async storePreset(slot: number, name: string, expectedRevision: string, overwrite: boolean): Promise<PresetChangeResult> {
+  async storePreset(
+    slot: number, name: string, expectedRevision: string, overwrite: boolean, reviewedActive?: ReviewedActivePreset,
+  ): Promise<PresetChangeResult> {
     const session = this.lanSession();
     const storeRequest = presetStoreRequest(session.firmware, slot);
     const paddedName = encodePresetName(name);
@@ -625,13 +632,11 @@ export class DesktopController {
     if (typeof overwrite !== 'boolean') throw new Error('Explicit preset overwrite approval is required.');
 
     return this.runPresetChange(session, 'store', async () => {
-      const before = await this.readStoredConfiguration(session, 'preset directory', () => this.readUserPresetSlot(session, slot));
-      if (before.occupied !== overwrite || before.revision !== expectedRevision) {
-        return { status: 'stale', slot: before, snapshot: this.state };
-      }
+      const { current, matches } = await this.checkPresetBeforeWrite(session, slot, expectedRevision, overwrite, reviewedActive);
+      if (!matches) return { status: 'stale', slot: current, snapshot: this.state };
 
       try {
-        const { saved, active } = await this.writeAndVerifyPresetStore(session, storeRequest, paddedName, before);
+        const { saved, active } = await this.writeAndVerifyPresetStore(session, storeRequest, paddedName, current, reviewedActive);
         this.assertActive(session);
         session.activePreset = active;
         this.publishPresetChange(session);
@@ -931,6 +936,37 @@ export class DesktopController {
     return readActivePresetSlot(reply, session.firmware);
   }
 
+  private async readWorkingPresetName(session: ReadySession): Promise<Buffer> {
+    const name = readActivePresetName(await this.readConfigurationBlocks(session, [0]));
+    if (!name) throw new Error('Missing active preset name field.');
+    return name;
+  }
+
+  private async checkPresetBeforeWrite(
+    session: ReadySession, slot: number, revision: string, occupied: boolean, active?: ReviewedActivePreset,
+  ) {
+    return this.readStoredConfiguration(session, 'preset directory', async () => {
+      const current = slot === 0 ? describePreset(0, true, FACTORY_PRESET_NAME)
+        : await this.readUserPresetSlot(session, slot);
+      const matches = current.occupied === occupied && current.revision === revision &&
+        await this.matchesReviewedActive(session, active);
+      return { current, matches };
+    });
+  }
+
+  private async matchesReviewedActive(
+    session: ReadySession, reviewed: ReviewedActivePreset | undefined, pendingName?: Buffer,
+  ): Promise<boolean> {
+    if (reviewed === undefined) return true;
+    if (!reviewed || !Number.isInteger(reviewed.slot) || !isPresetRevision(reviewed.revision)) return false;
+    if (await this.readPresetSelector(session) !== reviewed.slot) return false;
+    const name = await this.readWorkingPresetName(session);
+    const slot = await this.readPresetSelector(session);
+    // Some devices apply the proposed live name before saving it to the destination slot.
+    return slot === reviewed.slot && (name.toString('hex') === reviewed.revision ||
+      (pendingName !== undefined && trimNamePadding(name).equals(trimNamePadding(pendingName))));
+  }
+
   private async readUserPresetSlot(session: ReadySession, slot: number): Promise<PresetSlot> {
     const occupancy = await this.readPresetOccupancy(session);
     const name = await this.readPresetName(session, slot - 1);
@@ -938,7 +974,7 @@ export class DesktopController {
   }
 
   private async writeAndVerifyPresetStore(
-    session: LanSession, storeRequest: Buffer, paddedName: Buffer, before: PresetSlot,
+    session: LanSession, storeRequest: Buffer, paddedName: Buffer, before: PresetSlot, reviewedActive?: ReviewedActivePreset,
   ): Promise<{ saved: PresetSlot; active: ActivePreset }> {
     const { transport, firmware } = session;
     const nameAck = await transport.request(requestCommand(0x26, [...paddedName]), reply => isReply(reply, 0x01), REQUEST_TIMEOUT);
@@ -946,8 +982,9 @@ export class DesktopController {
 
     // The correlated directory read also separates the two writes' untagged ACKs.
     const afterName = await this.readUserPresetSlot(session, before.slot);
-    if (afterName.occupied !== before.occupied || afterName.revision !== before.revision) {
-      throw new Error('The preset slot changed during the save.');
+    if (afterName.occupied !== before.occupied || afterName.revision !== before.revision ||
+        !await this.matchesReviewedActive(session, reviewedActive, paddedName)) {
+      throw new Error('The active preset or destination changed during the save.');
     }
 
     await transport.request(storeRequest, isAck, PRESET_ACK_TIMEOUT);
@@ -959,11 +996,10 @@ export class DesktopController {
       throw new Error('The saved preset directory entry differs from the requested name or is empty.');
     }
 
-    const blocks = await this.readConfigurationBlocks(session, [0]);
-    const rawName = readActivePresetName(blocks);
+    const rawName = await this.readWorkingPresetName(session);
     const activeSlot = await this.readPresetSelector(session);
-    if (!rawName || (firmware === 'FIR408 V0113P' &&
-        (activeSlot !== before.slot || !trimNamePadding(rawName).equals(expected)))) {
+    if (firmware === 'FIR408 V0113P' &&
+        (activeSlot !== before.slot || !trimNamePadding(rawName).equals(expected))) {
       throw new Error('The active preset differs from the saved preset.');
     }
     return { saved, active: { slot: activeSlot, name: decodeName(rawName) } };
@@ -1004,8 +1040,8 @@ export class DesktopController {
     });
     if (!valid) throw new Error('The recalled preset contains invalid channel settings.');
     // Another controller can change the preset while the full dump is being read.
-    const finalName = readActivePresetName(await this.readConfigurationBlocks(session, [0]));
-    if (!finalName || !trimNamePadding(finalName).equals(trimNamePadding(expectedName))) {
+    const finalName = await this.readWorkingPresetName(session);
+    if (!trimNamePadding(finalName).equals(trimNamePadding(expectedName))) {
       throw new Error('The active preset name differs from the selected slot name.');
     }
     if (await this.readPresetSelector(session) !== slot) {

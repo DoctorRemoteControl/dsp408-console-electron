@@ -302,7 +302,7 @@ export function createHost(api = globalThis.dsp408, store = globalThis.localStor
   }
   function presetRevision(dir) {
     return revision("presets-json", {
-      active: dir.active,
+      active: { ...dir.active },
       slots: dir.slots.map((r) => ({ slot: r.slot, name: r.name ?? "", occupied: r.occupied, revision: r.revision }))
     });
   }
@@ -709,16 +709,13 @@ export function createHost(api = globalThis.dsp408, store = globalThis.localStor
       case "preset-store":
       case "preset-recall": {
         const reviewed = baseline("presets-json", version);
-        const directory = await api.getPresets();
-        ensureCurrent();
-        if (presetRevision(directory) !== version) throw stale();
         const row = reviewed.slots.find((r) => slotId(r.slot) === value);
         if (!row || ((op === "preset-store" || row.slot !== 0) && row.name !== (op === "preset-store" ? arg2 : arg1)))
           throw stale();
         checked(
           op === "preset-store"
-            ? await api.storePreset(row.slot, arg1, row.revision, row.occupied)
-            : await api.recallPreset(row.slot, row.revision)
+            ? await api.storePreset(row.slot, arg1, row.revision, row.occupied, reviewed.active)
+            : await api.recallPreset(row.slot, row.revision, reviewed.active)
         );
         reads.clear();
         return { ok: true, outcome: "verified" };
@@ -796,14 +793,7 @@ export function createHost(api = globalThis.dsp408, store = globalThis.localStor
       if (state.phase !== "connected") throw failure(state.message || "Connect a DSP first.", 503);
       const profile = describeDevice(state);
       if (method === "POST") {
-        let result;
-        try {
-          result = await write(op, body, state, profile, ensureCurrent);
-        } catch (error) {
-          if (error?.message?.includes("The channel settings changed. Review the stored values before applying."))
-            throw stale();
-          throw error;
-        }
+        const result = await write(op, body, state, profile, ensureCurrent);
         ensureCurrent();
         return result;
       }
@@ -828,7 +818,12 @@ export function createHost(api = globalThis.dsp408, store = globalThis.localStor
     };
     // Preserve the baseline belonging to each originating read. A reconnect
     // immediately cancels pending work while native I/O releases its session.
-    const result = work.then(run);
+    const result = work.then(run).catch((error) => {
+      // Electron IPC retains the native error message across the preload bridge.
+      if (error?.message?.includes("The channel settings changed. Review the stored values before applying.") ||
+          error?.message?.includes("The active preset changed during the directory read.")) throw stale();
+      throw error;
+    });
     work = result.catch(() => {});
     return result;
   }

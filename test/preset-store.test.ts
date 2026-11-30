@@ -12,7 +12,7 @@ const approvedName = '  A?B  ';
 const paddedName = Buffer.from(approvedName.trimEnd().padEnd(14, ' '));
 const ack = encodeFrame(Buffer.from([1, 0, 1, 1]));
 
-type Behavior = 'normal' | 'generic-name-ack' | 'late-store-ack' | 'bad-name-ack' | 'bad-name-index'
+type Behavior = 'normal' | 'live-name-updated' | 'generic-name-ack' | 'late-store-ack' | 'bad-name-ack' | 'bad-name-index'
   | 'changed-name' | 'changed-occupancy' | 'duplicate-ack-only'
   | 'unoccupied-after-store' | 'bad-stored-name' | 'bad-active-slot' | 'bad-active-name';
 
@@ -37,6 +37,7 @@ async function fixture(t: TestContext, firmware: Firmware, behavior: Behavior = 
           ...(selector === slot - 1 ? state.rawName : Buffer.alloc(14))]));
       case 0x26:
         proposed = Buffer.from(request.subarray(4));
+        if (behavior === 'live-name-updated') activeName = Buffer.from(proposed);
         if (behavior === 'changed-name') state.rawName[13] = 0;
         if (behavior === 'changed-occupancy') state.occupied = !state.occupied;
         if (!fir || behavior === 'generic-name-ack') return ack;
@@ -110,6 +111,17 @@ for (const firmware of ['FIR408 V0113P', 'DSP408 V0104'] as const) {
     const deadline = performance.now() + 1_500;
     while (controller.getSnapshot().awaitingFreshMeters && performance.now() < deadline) await delay(10);
     assert.equal(controller.getSnapshot().awaitingFreshMeters, false);
+  });
+}
+
+for (const behavior of ['normal', 'live-name-updated'] as const) {
+  test(`a checked FIR store accepts the confirmed live label when naming behavior is ${behavior}`, async t => {
+    const { controller, slot, requests, commands } = await fixture(t, 'FIR408 V0113P', behavior);
+    const reviewed = await controller.getPresets();
+    const start = requests.length;
+    const result = await controller.storePreset(slot, approvedName, reviewed.slots[slot].revision, false, reviewed.active);
+    assert.equal(result.status, 'verified');
+    assert.deepEqual(commands(start).filter(([cmd]) => cmd === 0x26 || cmd === 0x21), [[0x26, ...paddedName], [0x21, slot]]);
   });
 }
 

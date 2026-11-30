@@ -279,7 +279,7 @@ for (const op of ["links-json", "link-edit-capabilities"]) {
 
 function presetHost(occupied) {
   const state = { firmware: "DSP408 V0104", phase: "connected", transport: "tcp", channels: [] };
-  const dir = { active: { slot: 2, name: "Console" }, slots: [
+  const dir = { active: { slot: 2, name: "Console", revision: "43" + "00".repeat(13) }, slots: [
     { slot: 1, name: null, occupied, revision: "00".repeat(14) }
   ] };
   const writes = [];
@@ -294,7 +294,7 @@ function presetHost(occupied) {
 
 for (const [op, occupied] of [["preset-store", false], ["preset-store", true], ["preset-recall", true]]) {
   test(`${op} passes the checked raw revision for a blank ${occupied ? "occupied" : "empty"} LAN slot`, async () => {
-    const {host, writes} = presetHost(occupied);
+    const {host, writes, dir: native} = presetHost(occupied);
     const dir = await host.request("presets-json");
     const row = dir.slots[0];
     const body = Object.fromEntries(new URLSearchParams(op === "preset-store"
@@ -302,7 +302,7 @@ for (const [op, occupied] of [["preset-store", false], ["preset-store", true], [
       : {value: row.slot, arg1: row.name, settings_version: dir.settings_version}));
     const result = await host.request(op, {method: "POST", body});
     assert.equal(result.outcome, "verified");
-    assert.deepEqual(writes, [op === "preset-store" ? [1, "Saved", "00".repeat(14), occupied] : [1, "00".repeat(14)]]);
+    assert.deepEqual(writes, [op === "preset-store" ? [1, "Saved", "00".repeat(14), occupied, native.active] : [1, "00".repeat(14), native.active]]);
   });
 }
 
@@ -317,12 +317,57 @@ test("a preset directory revision changes with the active selector or live name"
   assert.notEqual(second.settings_version, third.settings_version);
 });
 
-test("an intervening external recall invalidates a checked preset save", async () => {
-  const {host, dir, writes} = presetHost(false);
-  const before = await host.request("presets-json");
-  dir.active.slot++;
-  await assert.rejects(host.request("preset-store", {method: "POST", body: {
-    value: "U01", arg1: "Saved", arg2: before.slots[0].name, settings_version: before.settings_version
-  }}), {httpStatus: 409});
-  assert.deepEqual(writes, []);
+for (const moment of ["before recall", "before naming", "after naming", "during name read", "same-slot rename"]) {
+  test(`an external preset change ${moment} prevents the pending write`, async () => {
+    const { encodeFrame } = await import("../dist/src/protocol.js");
+    let active = 1, armed = false;
+    const dsp = await simulatedDsp("DSP408 V0104", "normal", (request, reply) => {
+      if (armed && ((moment === "after naming" && request[3] === 0x26) ||
+          (moment === "during name read" && request[3] === 0x27))) active++;
+      if (armed && moment === "same-slot rename" && request[3] === 0x27 && request[4] === 0) {
+        const payload = Buffer.from(reply.subarray(2, -3));
+        payload[7] = 32; // Each name still displays as blank.
+        return encodeFrame(payload);
+      }
+      return request[3] === 0x14 ? encodeFrame(Buffer.from([1, 0, 2, 0x14, active])) : reply;
+    });
+    const host = createHost(new DesktopController(), storage(), storage());
+    try {
+      await host.connect({ transport: "tcp", address: dsp.target.host, port: dsp.target.port });
+      const before = await host.request("presets-json");
+      const start = dsp.requests.length;
+      armed = true;
+      if (moment.startsWith("before")) active++;
+      const recall = moment === "before recall";
+      const body = { value: recall ? "F00" : "U01", arg1: "Saved", arg2: before.slots[0].name,
+        settings_version: before.settings_version };
+      await assert.rejects(host.request(recall ? "preset-recall" : "preset-store", {method: "POST", body}),
+        moment === "after naming" ? /could not be verified/i : {httpStatus: 409});
+      const commands = dsp.requests.slice(start).map(request => request[3]);
+      assert.deepEqual(commands.filter(cmd => [0x26, 0x20, 0x21].includes(cmd)), moment === "after naming" ? [0x26] : []);
+      assert.equal(commands.filter(cmd => cmd === 0x29).length, recall ? 0 : moment === "after naming" ? 2 : 1);
+    } finally {
+      await host.disconnect();
+      await dsp.close();
+    }
+  });
+}
+
+test("a read during an external recall reports 409 and can be retried without reconnecting", async () => {
+  const { encodeFrame } = await import("../dist/src/protocol.js");
+  let active = 1, change = false;
+  const dsp = await simulatedDsp("DSP408 V0104", "normal", (request, reply) => {
+    if (change && request[3] === 0x29 && request[4] === 8) active = 2;
+    return request[3] === 0x14 ? encodeFrame(Buffer.from([1, 0, 2, 0x14, active])) : reply;
+  });
+  const host = createHost(new DesktopController(), storage(), storage());
+  try {
+    await host.connect({ transport: "tcp", address: dsp.target.host, port: dsp.target.port });
+    change = true;
+    await assert.rejects(host.request("presets-json"), {httpStatus: 409});
+    assert.equal((await host.request("presets-json")).active_slot, "U02");
+  } finally {
+    await host.disconnect();
+    await dsp.close();
+  }
 });

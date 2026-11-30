@@ -11,7 +11,8 @@ const storedName = Buffer.concat([Buffer.from([0x20, 0x3c, 0xff, 0x3e]), Buffer.
 const oldName = Buffer.concat([Buffer.from('Old config'), Buffer.alloc(4, 0x20)]);
 
 type Failure = 'wrong-ack' | 'late-ack' | 'wrong-slot' | 'wrong-name' | 'invalid-timing' | 'missing-block'
-  | 'short-directory' | 'wrong-directory-echo' | 'short-directory-name' | 'slot-changed-during-dump' | 'slot-changed-during-directory';
+  | 'short-directory' | 'wrong-directory-echo' | 'short-directory-name' | 'slot-changed-during-dump'
+  | 'slot-changed-during-directory' | 'slot-changed-mid-directory' | 'name-changed-mid-directory';
 
 async function fixture(
   t: TestContext, firmware: Firmware,
@@ -39,6 +40,11 @@ async function fixture(
           ? encodeFrame(Buffer.from([1, 0, count, command, ...flags.subarray(1)]))
           : encodeFrame(Buffer.from([1, 0, count + 1, command, ...flags]));
       case 0x29:
+        if (opened && selector === 9) {
+          if (behavior === 'slot-changed-mid-directory') activeSlot = 4;
+          // Space and NUL padding decode to the same displayed name.
+          if (behavior === 'name-changed-mid-directory') activeName[13] = 0;
+        }
         if (opened && behavior === 'short-directory-name') {
           return encodeFrame(Buffer.from([1, 0, 15, command, selector, ...names[selector].subarray(1)]));
         }
@@ -114,13 +120,13 @@ for (const firmware of ['DSP408 V0104', 'FIR408 V0113P'] as const) {
     assert.equal(requests.length, count === 19 ? 70 : 56);
     const start = requests.length;
     const directory = await controller.getPresets();
-    assert.deepEqual(directory.active, { slot: 3, name: 'Old config' });
+    assert.deepEqual(directory.active, { slot: 3, name: 'Old config', revision: oldName.toString('hex') });
     assert.deepEqual(directory.slots.map(slot => slot.slot), Array.from({ length: count + 1 }, (_, index) => index));
     assert.deepEqual(directory.slots[0], { slot: 0, name: 'Default Preset', occupied: true, revision: factoryName.toString('hex') });
     assert.deepEqual(directory.slots[1], { slot: 1, name: null, occupied: false, revision: Buffer.from('Ignored name  ').toString('hex') });
     assert.deepEqual(directory.slots[count], { slot: count, name: ' <?>', occupied: true, revision: storedName.toString('hex') });
     assert.deepEqual(commands(start), [
-      [0x22], ...Array.from({ length: count }, (_, index) => [0x29, index]), [0x14], [0x27, 0], [0x14],
+      [0x14], [0x27, 0], [0x22], ...Array.from({ length: count }, (_, index) => [0x29, index]), [0x27, 0], [0x14],
     ]);
   });
 
@@ -193,10 +199,18 @@ for (const firmware of ['DSP408 V0104', 'FIR408 V0113P'] as const) {
   });
 }
 
-test('the directory refuses a selector and active name read across an external recall', async t => {
-  const { controller } = await fixture(t, 'DSP408 V0104', 'slot-changed-during-directory');
-  await assert.rejects(controller.getPresets(), /directory could not be read/i);
-});
+for (const behavior of ['slot-changed-during-directory', 'slot-changed-mid-directory', 'name-changed-mid-directory'] as const) {
+  test(`a complete directory scan detects ${behavior} and permits another read on the same connection`, async t => {
+    const { controller, requests, commands, count } = await fixture(t, 'DSP408 V0104', behavior);
+    const start = requests.length;
+    await assert.rejects(controller.getPresets(), /active preset changed/i);
+    assert.equal(controller.getSnapshot().phase, 'connected');
+    assert.equal(commands(start).filter(([command]) => command === 0x29).length, count);
+    const { active } = await controller.getPresets();
+    assert.equal(active.slot, behavior === 'name-changed-mid-directory' ? 3 : 4);
+    assert.equal(active.name, behavior === 'slot-changed-during-directory' ? 'New config' : 'Old config');
+  });
+}
 
 test('preset recall detects a different active slot at the end of the dump', async t => {
   const { controller, count, requests, commands } = await fixture(t, 'FIR408 V0113P', 'slot-changed-during-dump');

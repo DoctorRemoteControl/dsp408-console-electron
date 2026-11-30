@@ -258,8 +258,13 @@ export interface PresetSlot {
   readonly revision: string;
 }
 
+export interface ReviewedActivePreset extends ActivePreset {
+  readonly slot: number;
+  readonly revision: string;
+}
+
 export interface PresetDirectory {
-  readonly active: ActivePreset;
+  readonly active: ReviewedActivePreset;
   readonly slots: readonly PresetSlot[];
 }
 
@@ -300,8 +305,8 @@ export interface DesktopApi {
   setDelay(channel: number, delayMs: number, baseline?: number): Promise<Snapshot>;
   setPolarity(channel: number, inverted: boolean, baseline?: boolean): Promise<Snapshot>;
   getPresets(): Promise<PresetDirectory>;
-  recallPreset(slot: number, expectedRevision: string): Promise<PresetChangeResult>;
-  storePreset(slot: number, name: string, expectedRevision: string, overwrite: boolean): Promise<PresetChangeResult>;
+  recallPreset(slot: number, expectedRevision: string, reviewedActive?: ReviewedActivePreset): Promise<PresetChangeResult>;
+  storePreset(slot: number, name: string, expectedRevision: string, overwrite: boolean, reviewedActive?: ReviewedActivePreset): Promise<PresetChangeResult>;
   getMiniSettings(): Promise<Snapshot>;
   getTestTone(): Promise<Snapshot>;
   setTestToneSource(source: TestToneSource, baseline?: readonly number[]): Promise<Snapshot>;

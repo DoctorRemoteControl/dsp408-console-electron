@@ -8,7 +8,7 @@ import { DesktopController } from './controller.js';
 import { exportFirCoefficients } from './fir-export.js';
 import { listUsbDevices } from './usb-transport.js';
 import type {
-  ChannelLinkEditPlan, ChannelLinkOperation, CompressorValues, ConnectionTarget, CrossoverPass, FirGeneratorValues, FirMode, GateValues, LimiterValues, PeqValues, TestToneSource,
+  ChannelLinkEditPlan, ChannelLinkOperation, CompressorValues, ConnectionTarget, CrossoverPass, FirGeneratorValues, FirMode, GateValues, LimiterValues, PeqValues, ReviewedActivePreset, TestToneSource,
 } from './types.js';
 
 const appData = app.getPath('appData');
@@ -118,13 +118,13 @@ function registerHandlers(): void {
     requireAppWindow(event);
     return controller.getPresets();
   });
-  ipcMain.handle('dsp:preset-recall', (event, slot: number, revision: string) => {
+  ipcMain.handle('dsp:preset-recall', (event, slot: number, revision: string, active?: ReviewedActivePreset) => {
     requireAppWindow(event);
-    return controller.recallPreset(slot, revision);
+    return controller.recallPreset(slot, revision, active);
   });
-  ipcMain.handle('dsp:preset-store', (event, slot: number, name: string, revision: string, overwrite: boolean) => {
+  ipcMain.handle('dsp:preset-store', (event, slot: number, name: string, revision: string, overwrite: boolean, active?: ReviewedActivePreset) => {
     requireAppWindow(event);
-    return controller.storePreset(slot, name, revision, overwrite);
+    return controller.storePreset(slot, name, revision, overwrite, active);
   });
   ipcMain.handle('dsp:mini-settings', event => {
     requireAppWindow(event);
