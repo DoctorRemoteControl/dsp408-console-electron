@@ -37,7 +37,7 @@ npm start
 Use one active controller session per DSP.
 
 For a 4x4 Mini or Mini Pro V010, connect in **USB** mode on Linux or Windows
-x64. The meter view shows four inputs and four outputs. Use **Channel settings** for settings and channel links, and **Presets** for the preset directory. To try preset recall and store
+x64. The meter view shows four inputs and four outputs. Use **Channel settings** for settings and channel links, and **Presets** to list, recall or save device presets. To try preset recall and store
 offline, disconnect and choose **Simulator** in **Device connection**.
 [Mini USB settings](#mini-and-mini-pro-over-usb) · [Mini preset simulation](#mini-preset-simulation)
 
@@ -45,12 +45,12 @@ offline, disconnect and choose **Simulator** in **Device connection**.
 
 | Firmware | Ethernet | Linux USB HID | Windows x64 USB HID |
 | --- | --- | --- | --- |
-| DSP408 V0104 | Live meters, settings and preset reads, supported settings edits, channel link edits and preset recall/store | Live meters, checked EQ, input gate, output compressor and limiter edits, plus crossover, link and test-tone readback | Same USB controls as Linux |
-| FIR408 V0113P | Live meters, read-only channel links, supported settings edits and preset recall/store | Live meters, checked channel gain, EQ, input gate, input compressor, output limiter, output crossover and FIR/IIR signal path edits, plus channel link readback | Same USB controls as Linux |
-| FIR408 V0115P | Live meters and channel link edits | Live meters and read-only channel links | Same reads as Linux |
-| DSP204 and DSP206 V0104 / V0104P | Live meters and channel link, gain, mute, delay, crossover, PEQ, routing, dynamics and test tone edits | Live meters and read-only crossovers and channel links | Same reads as Linux |
-| DSP408 V0104P | Live meters, channel link edits and read-only crossovers, dynamics and test tone | Live meters and read-only crossovers, channel links, dynamics and test tone | Same reads as Linux |
-| `4x4MINI V010` and `4x4MINIPRO V010` | USB HID connection required | Live meters, read-only settings and preset directory, and checked channel link edits | Live meters, read-only settings and preset directory, and checked channel link edits |
+| DSP408 V0104 | Live meters, settings and preset reads, supported settings edits, channel link edits and preset recall/store | Live meters, checked EQ, input gate, output compressor and limiter edits, crossover, link and test-tone readback, and preset recall/store | Same USB controls as Linux |
+| FIR408 V0113P | Live meters, read-only channel links, supported settings edits and preset recall/store | Live meters, checked channel gain, EQ, input gate, input compressor, output limiter, output crossover and FIR/IIR signal path edits, channel link readback, and preset recall/store | Same USB controls as Linux |
+| FIR408 V0115P | Live meters and channel link edits | Live meters, read-only channel links and preset recall/store | Same USB controls as Linux |
+| DSP204 and DSP206 V0104 / V0104P | Live meters and channel link, gain, mute, delay, crossover, PEQ, routing, dynamics and test tone edits | Live meters, read-only crossovers and channel links, and preset recall/store | Same USB controls as Linux |
+| DSP408 V0104P | Live meters, channel link edits and read-only crossovers, dynamics and test tone | Live meters, read-only crossovers, channel links, dynamics and test tone, and preset recall/store | Same USB controls as Linux |
+| `4x4MINI V010` and `4x4MINIPRO V010` | USB HID connection required | Live meters, read-only channel settings, checked channel link edits, and preset recall/store | Same USB controls as Linux |
 
 The verification section records simulator, firmware replay and hardware
 checks. [Verify](#verify)
@@ -115,13 +115,12 @@ channel to inspect its name, gain, mute, polarity, link group, input gate or
 output delay and compressor.
 The **Common → Matrix** and the output **Crossovers** views show the 4×4 on/off matrix and output filters.
 The output EQ has seven bands with individual and global bypass. **Test tone**
-reads the saved input source and sine selector. **Presets** is a read-only
-directory view. It shows the active slot and live configuration name separately
+reads the saved input source and sine selector. **Presets** shows the active slot
+and live configuration name separately
 from the directory names and occupancy for U01–U30, with F00 as the factory slot.
 
 ## Mini preset simulation
 
-Mini preset recall and store are available only in the offline simulator.
 In **Device connection**, choose **Simulator**, select a firmware identity, and connect. Open **Presets**. The active slot and live name appear above the directory. F00
 recalls factory settings. U01 and U30 start with distinct stored settings.
 Select an occupied slot to load it, or select any user slot to save. For an occupied destination,
@@ -172,6 +171,16 @@ ratio zero or the +20 dB bypass threshold, even if the raw activity bit is set.
 A successful Ethernet startup also displays the active preset slot and the
 name stored in the active configuration. It shows whichever field the DSP
 provides. The factory slot appears as `F00`.
+
+### USB presets
+
+Open **Presets** after connecting the DSP by USB. DSP204, DSP206 and DSP408
+V0104/V0104P have 20 user slots, FIR408 V0113P/V0115P have 19, and Mini/Mini Pro
+V010 have 30. All have the factory recall slot F00. To save, select a user slot
+and enter 1 to 14 printable ASCII characters. The app checks the reviewed slot
+and active name, then checks the device's acknowledgments and readback.
+A recall refreshes the complete configuration and waits for a fresh meter
+sample. The compact models keep their existing channel control support.
 
 ### Ethernet presets
 

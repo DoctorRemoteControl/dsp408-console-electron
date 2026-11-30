@@ -479,10 +479,11 @@ export function encodePresetName(name: string): Buffer {
   return Buffer.from(name.trimEnd().padEnd(PRESET_NAME_SIZE, ' '), 'ascii');
 }
 
-export function isPresetNameAck(reply: Buffer, firmware: Firmware, expectedName: Buffer): boolean {
-  return isAck(reply) || (firmware === 'FIR408 V0113P' && isReply(reply, 0x01) &&
+export function isPresetNameAck(reply: Buffer, firmware: Firmware, expectedName: Buffer, usb = false): boolean {
+  if (isAck(reply)) return !usb || firmware === 'FIR408 V0113P';
+  return (usb || firmware === 'FIR408 V0113P') && isReply(reply, 0x01) &&
     reply.length === 5 + PRESET_NAME_SIZE && reply[4] <= presetSlotCount(firmware) &&
-    reply.subarray(5).equals(expectedName));
+    reply.subarray(5).equals(expectedName);
 }
 
 function readConfigurationField(

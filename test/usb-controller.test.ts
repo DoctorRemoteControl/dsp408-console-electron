@@ -15,6 +15,7 @@ function simulatedUsb(
   writesSupported = true,
   configuration: ReadonlyMap<number, number> = new Map(),
   meterPayload?: Buffer,
+  override?: (request: Buffer, response: Buffer | null) => Buffer | null,
 ) {
   const fixture = simulatedResponses(firmware, behavior);
   const independent = new Map<number, number>();
@@ -42,6 +43,7 @@ function simulatedUsb(
         }
         reply = encodeFrame(payload);
       }
+      if (override) reply = override(request, reply);
       if (reply) {
         const response = Buffer.alloc(64);
         reply.copy(response);
@@ -323,7 +325,6 @@ for (const firmware of ['DSP204 V0104', 'DSP204 V0104P', 'DSP206 V0104', 'DSP206
     await assert.rejects(controller.setPeq(4, 0,
       {gainDb: 0, frequencyHz: 1000, q: 3, filterType: 'peak', bypassed: false}, '00'), /read-only/i);
     await assert.rejects(controller.setGain(4, -6), /read-only/i);
-    await assert.rejects(controller.getPresets(), /read-only/i);
     assert.deepEqual(requests.map(request => [...request.subarray(3)]),
       [[0x10], [0x13], ...gateBlocks.concat(crossoverBlocks, [3]).map(block => [0x27, block]), [0x40]]);
   });
@@ -487,16 +488,82 @@ test('USB FIR generator reads every output on demand and rejects writes', async 
   assert.equal(requests.length, afterRead);
 });
 
-test('USB preset directory, recall and store are blocked before any traffic', async t => {
-  const { controller, requests } = simulatedUsb('FIR408 V0113P');
+test('FIR408 V0113P reads its 19-slot preset directory on USB', async t => {
+  const { controller, requests } = simulatedUsb('FIR408 V0113P', 'normal', '/dev/hidraw9', false);
   t.after(() => controller.disconnect());
   await controller.connect({ transport: 'usb', devicePath: '/dev/hidraw9' });
   const start = requests.length;
-  await assert.rejects(controller.getPresets(), /requires a LAN connection/);
-  await assert.rejects(controller.recallPreset(0, '44656661756c7420507265736574'), /requires a LAN connection/);
-  await assert.rejects(controller.storePreset(1, 'Save', '44656661756c7420507265736574', false), /requires a LAN connection/);
-  assert.equal(requests.length, start);
+  const directory = await controller.getPresets();
+  assert.equal(directory.slots.length, 20);
+  assert.equal(directory.active.slot, 0);
+  assert.deepEqual(requests.slice(start).filter(r => r[3] === 0x29).map(r => r[4]),
+    Array.from({ length: 19 }, (_, i) => i));
+  const afterRead = requests.length;
+  await assert.rejects(controller.recallPreset(0, directory.slots[0].revision, directory.active));
+  await assert.rejects(controller.storePreset(1, 'Save', directory.slots[1].revision, false, directory.active));
+  assert.equal(requests.length, afterRead);
 });
+
+for (const firmware of ['4x4MINI V010', '4x4MINIPRO V010', 'DSP408 V0104', 'DSP408 V0104P',
+  'DSP204 V0104', 'DSP204 V0104P', 'DSP206 V0104', 'DSP206 V0104P', 'FIR408 V0113P', 'FIR408 V0115P'] as const) {
+  test(`${firmware} checks USB recall and store and refreshes the working configuration`, async t => {
+    const mini = firmware.startsWith('4x4MINI');
+    const fir = firmware.startsWith('FIR408');
+    const outputs = firmware.startsWith('DSP204') ? 4 : firmware.startsWith('DSP206') ? 6 : 8;
+    const size = mini ? 480 : fir ? 1556 : outputs === 4 ? 724 : outputs === 6 ? 928 : 1448;
+    const lastSlot = mini ? 30 : fir ? 19 : 20;
+    const config = Buffer.alloc(size);
+    const reply = (command: number, data: Uint8Array = Buffer.alloc(0)) =>
+      encodeFrame(Buffer.from([1, 0, data.length + 1, command, ...data]));
+    const names = new Map([[lastSlot, Buffer.from('Test preset   ')]]);
+    let slot = 0;
+    config.write('Default Preset', 2);
+    const meter = Buffer.alloc(mini ? 31 : fir ? 46 : 42);
+    meter.set([1, 0, meter.length - 3, 0x40]);
+    const { controller, requests } = simulatedUsb(firmware, 'normal', '/dev/hidraw9', true, new Map(), meter,
+      (request, fallback) => {
+        const [command, selector] = request.subarray(3);
+        switch (command) {
+          case 0x14: return reply(command, Buffer.from([slot]));
+          case 0x22: return reply(command, Buffer.from(Array.from({ length: lastSlot }, (_, i) => names.has(i + 1) ? 0xff : 0)));
+          case 0x29: return reply(command, Buffer.from([selector, ...(names.get(selector + 1) ?? Buffer.alloc(14))]));
+          case 0x26:
+            request.copy(config, 2, 4);
+            return reply(0x01, Buffer.from([slot, ...config.subarray(2, 16)]));
+          case 0x21:
+            slot = selector;
+            names.set(slot, Buffer.from(config.subarray(2, 16)));
+            return reply(0x01);
+          case 0x20:
+            slot = selector;
+            names.get(slot)!.copy(config, 2);
+            config.write('Loaded', 16);
+            return reply(0x01);
+          case 0x27: return reply(0x24, Buffer.from([selector, ...config.subarray(selector * 50, (selector + 1) * 50)]));
+          default: return fallback;
+        }
+      });
+    t.after(() => controller.disconnect());
+    await controller.connect({ transport: 'usb', devicePath: '/dev/hidraw9' });
+    let directory = await controller.getPresets();
+    assert.equal((await controller.recallPreset(1, directory.slots[1].revision, directory.active)).status, 'stale');
+    const recalled = await controller.recallPreset(lastSlot, directory.slots[lastSlot].revision, directory.active);
+    assert.equal(recalled.status, 'verified');
+    assert.deepEqual(recalled.snapshot.activePreset, {slot:lastSlot, name:'Test preset'});
+    if (mini || firmware === 'DSP408 V0104' || firmware === 'FIR408 V0113P') {
+      assert.match(recalled.snapshot.channels[0].label!, /Loaded/);
+    }
+    const deadline = performance.now() + 1200;
+    while (controller.getSnapshot().awaitingFreshMeters && performance.now() < deadline) await setTimeout(10);
+    directory = await controller.getPresets();
+    const stored = await controller.storePreset(1, 'New setup', directory.slots[1].revision, false, directory.active);
+    assert.equal(stored.status, 'verified');
+    assert.deepEqual(stored.snapshot.activePreset, {slot:1, name:'New setup'});
+    assert.equal(stored.slot.name, 'New setup');
+    assert.deepEqual(requests.filter(r => [0x12, 0x20, 0x21, 0x26].includes(r[3])).map(r => r[3]),
+      [0x20, 0x12, 0x26, 0x21, 0x12]);
+  });
+}
 
 for (const firmware of ['DSP408 V0104', 'FIR408 V0113P'] as const) {
   test(`Read-only USB ${firmware} compressors read on demand and stay read-only`, async t => {

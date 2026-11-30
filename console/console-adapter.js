@@ -230,9 +230,9 @@ function describeDevice(state) {
         writes.add("test-tone-sine");
       }
     }
-    if (((fir || classic) && tcp) || mini) {
+    if (((fir || classic) && tcp) || mini || state.usbPresetReadable) {
       for (const op of ["presets-json", "active-preset-slot", "preset-name-json"]) readable(op);
-      if (tcp) {
+      if (tcp || state.usbPresetWritable) {
         writes.add("preset-recall");
         writes.add("preset-store");
       }
@@ -734,7 +734,7 @@ export function createHost(api = globalThis.dsp408, store = globalThis.localStor
       case "preset-recall": {
         const reviewed = baseline("presets-json", version);
         const row = reviewed.slots.find((r) => slotId(r.slot) === value);
-        if (!row || ((op === "preset-store" || row.slot !== 0) && row.name !== (op === "preset-store" ? arg2 : arg1)))
+        if (!row || ((op === "preset-store" || row.slot !== 0) && (row.name ?? "") !== (op === "preset-store" ? arg2 : arg1)))
           throw stale();
         checked(
           op === "preset-store"

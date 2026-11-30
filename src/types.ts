@@ -42,6 +42,8 @@ export interface UsbDevice {
 export interface DspTransport {
   readonly usbProcessingWritable?: boolean;
   readonly usbGainWritable?: boolean;
+  readonly usbPresetReadable?: boolean;
+  readonly usbPresetWritable?: boolean;
   readonly usbMiniLinkAuthorized?: boolean;
   readonly usbLinkEndpoint?: string;
   request(payload: Uint8Array, accepts: (reply: Buffer) => boolean, timeoutMs?: number): Promise<Buffer>;
@@ -283,6 +285,8 @@ export interface Snapshot {
   transport: TransportKind | null;
   channels: readonly ChannelState[];
   usbProcessingWritable?: boolean;
+  usbPresetReadable?: boolean;
+  usbPresetWritable?: boolean;
   miniInput?: MiniInputFlags;
   message: string | null;
   awaitingFreshMeters: boolean;

@@ -60,7 +60,7 @@ const STARTUP_READ_TIMEOUT = 500;
 const MAX_CONSECUTIVE_STARTUP_TIMEOUTS = 3;
 const MAX_CONFIGURATION_PASSES = 3;
 const METER_INTERVAL = 200;
-type CompactControl = 'mini' | 'crossover' | 'scalar' | 'peq' | 'matrix' | 'dynamics' | 'testTone' | 'links';
+type CompactControl = 'mini' | 'crossover' | 'scalar' | 'peq' | 'matrix' | 'dynamics' | 'testTone' | 'links' | 'presets';
 type DynamicsParameter = 'input gates' | 'compressors' | 'output limiters';
 
 type Session = {
@@ -559,8 +559,7 @@ export class DesktopController {
     if (firmware === 'DSP408 V0104') {
       this.installLanConfiguration(session, firmware, blocks, slot);
     } else if (isMiniFirmware(firmware)) {
-      this.installMiniSettings(session, blocks);
-      session.activePreset = { slot, name: miniName(Buffer.from(blocks.get(0)!).subarray(2, 16)).trimEnd() };
+      this.installMiniPresetConfiguration(session, blocks, slot);
     } else {
       session.blocks = blocks;
       session.linkGroups = readChannelLinkGroups(firmware, blocks);
@@ -569,8 +568,8 @@ export class DesktopController {
   }
 
   async getPresets(): Promise<PresetDirectory> {
-    const mini = isMiniFirmware(this.live?.firmware ?? null);
-    const session = mini ? this.readySession(false, 'mini') : this.lanSession(false);
+    const session = this.presetSession(false);
+    const mini = isMiniFirmware(session.firmware);
     return this.enqueue(session, async () => {
       const { slots, active, changed } = await this.readStoredConfiguration(session, 'preset directory', async () => {
         const slot = await this.readPresetSelector(session);
@@ -592,7 +591,7 @@ export class DesktopController {
       });
       this.assertActive(session);
       if (changed) throw new Error('The active preset changed during the directory read. Read the preset directory again.');
-      if (mini) {
+      if (session.kind === 'usb') {
         session.activePreset = { slot: active.slot, name: active.name };
         this.updateSnapshot(session, this.state.message);
       }
@@ -601,7 +600,7 @@ export class DesktopController {
   }
 
   async recallPreset(slot: number, expectedRevision: string, reviewedActive?: ReviewedActivePreset): Promise<PresetChangeResult> {
-    const session = this.lanSession();
+    const session = this.presetSession(true, reviewedActive);
     const payload = presetRecallRequest(session.firmware, slot);
     if (!isPresetRevision(expectedRevision)) throw new Error('Read the preset slot before recalling it.');
 
@@ -616,7 +615,15 @@ export class DesktopController {
         () => this.readRecalledConfiguration(session, slot, expectedName), PRESET_ACK_TIMEOUT, PRESET_READBACK_ERROR);
 
       this.assertActive(session);
-      this.installLanConfiguration(session, session.firmware, blocks, slot);
+      if (session.kind === 'usb' && isMeterOnlyFirmware(session.firmware)) {
+        if (isMiniFirmware(session.firmware)) this.installMiniPresetConfiguration(session, blocks, slot);
+        else {
+          session.blocks = blocks;
+          session.linkGroups = readChannelLinkGroups(session.firmware, blocks);
+          if (session.firmware !== FIR408_V0115P) this.loadCrossovers(session, session.firmware, blocks);
+          session.activePreset = { slot, name: decodeActivePresetName(blocks) };
+        }
+      } else this.installLanConfiguration(session, session.firmware, blocks, slot);
       this.publishPresetChange(session);
       return { status: 'verified', slot: current, snapshot: this.state };
     });
@@ -625,7 +632,7 @@ export class DesktopController {
   async storePreset(
     slot: number, name: string, expectedRevision: string, overwrite: boolean, reviewedActive?: ReviewedActivePreset,
   ): Promise<PresetChangeResult> {
-    const session = this.lanSession();
+    const session = this.presetSession(true, reviewedActive);
     const storeRequest = presetStoreRequest(session.firmware, slot);
     const paddedName = encodePresetName(name);
     if (!isPresetRevision(expectedRevision)) throw new Error('Read the preset slot before saving it.');
@@ -658,6 +665,11 @@ export class DesktopController {
       this.updateSnapshot(session, this.state.message);
       return this.state;
     });
+  }
+
+  private installMiniPresetConfiguration(session: ReadySession, blocks: Map<number, Uint8Array>, slot: number): void {
+    this.installMiniSettings(session, blocks);
+    session.activePreset = { slot, name: miniName(readActivePresetName(blocks)!).trimEnd() };
   }
 
   private installMiniSettings(session: ReadySession, blocks: Map<number, Uint8Array>): void {
@@ -958,7 +970,7 @@ export class DesktopController {
   }
 
   private async matchesReviewedActive(
-    session: ReadySession, reviewed: ReviewedActivePreset | undefined, pendingName?: Buffer,
+    session: ReadySession, reviewed: Pick<ReviewedActivePreset, 'slot' | 'revision'> | undefined, pendingName?: Buffer,
   ): Promise<boolean> {
     if (reviewed === undefined) return true;
     if (!reviewed || !Number.isInteger(reviewed.slot) || !isPresetRevision(reviewed.revision)) return false;
@@ -973,15 +985,16 @@ export class DesktopController {
   private async readUserPresetSlot(session: ReadySession, slot: number): Promise<PresetSlot> {
     const occupancy = await this.readPresetOccupancy(session);
     const name = await this.readPresetName(session, slot - 1);
-    return describePreset(slot, occupancy[slot - 1] === 0xff, name);
+    const entry = describePreset(slot, occupancy[slot - 1] === 0xff, name);
+    return isMiniFirmware(session.firmware) ? { ...entry, name: miniName(name, true).trimEnd() } : entry;
   }
 
   private async writeAndVerifyPresetStore(
-    session: LanSession, storeRequest: Buffer, paddedName: Buffer, before: PresetSlot, reviewedActive?: ReviewedActivePreset,
+    session: ReadySession, storeRequest: Buffer, paddedName: Buffer, before: PresetSlot, reviewedActive?: ReviewedActivePreset,
   ): Promise<{ saved: PresetSlot; active: ActivePreset }> {
     const { transport, firmware } = session;
     const nameAck = await transport.request(requestCommand(0x26, [...paddedName]), reply => isReply(reply, 0x01), REQUEST_TIMEOUT);
-    if (!isPresetNameAck(nameAck, firmware, paddedName)) throw new Error('Invalid DSP preset name acknowledgment.');
+    if (!isPresetNameAck(nameAck, firmware, paddedName, session.kind === 'usb')) throw new Error('Invalid DSP preset name acknowledgment.');
     if (!isAck(nameAck)) {
       // Naming applies to the working preset, before the destination is sent.
       const activeSlot = reviewedActive?.slot ?? await this.readPresetSelector(session);
@@ -990,13 +1003,16 @@ export class DesktopController {
 
     // The correlated directory read also separates the two writes' untagged ACKs.
     const afterName = await this.readUserPresetSlot(session, before.slot);
-    if (afterName.occupied !== before.occupied || afterName.revision !== before.revision ||
-        !await this.matchesReviewedActive(session, reviewedActive, paddedName)) {
+    const matchesActive = session.kind === 'usb'
+      ? await this.matchesReviewedActive(session, { slot: reviewedActive!.slot, revision: paddedName.toString('hex') })
+      : await this.matchesReviewedActive(session, reviewedActive, paddedName);
+    if (afterName.occupied !== before.occupied || afterName.revision !== before.revision || !matchesActive) {
       throw new Error('The active preset or destination changed during the save.');
     }
 
     await transport.request(storeRequest, isAck, PRESET_ACK_TIMEOUT);
-    await transport.discardBufferedReplies();
+    if (transport instanceof TcpTransport) await transport.discardBufferedReplies();
+    else if (await this.readPresetSelector(session) !== before.slot) throw new Error(PRESET_STORE_ERROR);
     await transport.request(requestCommand(0x12), isAck, REQUEST_TIMEOUT);
     const saved = await this.readUserPresetSlot(session, before.slot);
     const expected = trimNamePadding(paddedName);
@@ -1006,9 +1022,20 @@ export class DesktopController {
 
     const rawName = await this.readWorkingPresetName(session);
     const activeSlot = await this.readPresetSelector(session);
-    if (firmware === 'FIR408 V0113P' &&
+    const mini = isMiniFirmware(firmware);
+    if ((session.kind === 'usb' || firmware === 'FIR408 V0113P') &&
         (activeSlot !== before.slot || !trimNamePadding(rawName).equals(expected))) {
       throw new Error('The active preset differs from the saved preset.');
+    }
+    if (mini) {
+      const blocks = await this.readConfigurationBlocks(session, Array.from({ length: 10 }, (_, index) => index));
+      const name = readActivePresetName(blocks);
+      if (!name || !trimNamePadding(name).equals(expected) || await this.readPresetSelector(session) !== activeSlot) {
+        throw new Error('The working configuration changed during the save readback.');
+      }
+      this.assertActive(session);
+      this.installMiniPresetConfiguration(session, blocks, activeSlot);
+      return { saved, active: { slot: activeSlot, name: miniName(name).trimEnd() } };
     }
     return { saved, active: { slot: activeSlot, name: decodeName(rawName) } };
   }
@@ -1041,12 +1068,13 @@ export class DesktopController {
     if (!rawName || !trimNamePadding(rawName).equals(trimNamePadding(expectedName))) {
       throw new Error('The active preset name differs from the selected slot name.');
     }
-    const valid = CHANNELS.every((_, index) => {
+    const valid = isMeterOnlyFirmware(session.firmware) || CHANNELS.every((_, index) => {
       const { gainDb, muted } = decodeChannelSettings(session.firmware, index, blocks);
       const { delayMs, polarityInverted } = decodeChannelTiming(session.firmware, index, blocks);
       return gainDb !== null && muted !== null && delayMs !== null && polarityInverted !== null;
     });
     if (!valid) throw new Error('The recalled preset contains invalid channel settings.');
+    if (session.kind === 'usb') await session.transport.request(requestCommand(0x12), isAck, REQUEST_TIMEOUT);
     // Another controller can change the preset while the full dump is being read.
     const finalName = await this.readWorkingPresetName(session);
     if (!trimNamePadding(finalName).equals(trimNamePadding(expectedName))) {
@@ -1604,6 +1632,7 @@ export class DesktopController {
     const transport = session.transport;
     if (!(transport instanceof TcpTransport)) {
       await this.readMeters(session);
+      session.awaitingFreshMeters = false;
       return;
     }
     const { reply, expired } = await transport.pollMeter(() => {
@@ -1656,6 +1685,8 @@ export class DesktopController {
       activePreset: session.activePreset,
       testTone: session.testTone,
       transport: session.kind,
+      ...(session.transport.usbPresetReadable ? { usbPresetReadable: true } : {}),
+      ...(session.transport.usbPresetWritable ? { usbPresetWritable: true } : {}),
       ...(session.transport.usbProcessingWritable ? { usbProcessingWritable: true } : {}),
       ...(session.linkEditEndpoint && supportsChannelLinkEditing(session.firmware, session.kind)
         ? { linkEditEndpoint: session.linkEditEndpoint, linkRecoveryAvailable: Boolean(session.linkRecovery) } : {}),
@@ -1721,12 +1752,27 @@ export class DesktopController {
     const classicRead = !forWrite && session.firmware === DSP408_V0104P && (compact === 'dynamics' || compact === 'testTone');
     const miniRead = !forWrite && compact === 'mini' && session.kind === 'usb' && isMiniFirmware(session.firmware);
     const miniLinks = compact === 'links' && session.kind === 'usb' && session.transport.usbMiniLinkAuthorized;
-    if (isMeterOnlyFirmware(session.firmware) && !compactLan && !classicRead && !miniRead && !miniLinks) {
+    const usbPresets = compact === 'presets' && session.kind === 'usb' && session.transport.usbPresetReadable;
+    if (isMeterOnlyFirmware(session.firmware) && !compactLan && !classicRead && !miniRead && !miniLinks && !usbPresets) {
       throw new Error(`${session.firmware} meters are read-only.`);
     }
     if (forWrite && session.presetChange) throw new Error(`Wait for the preset ${session.presetChange} before changing settings.`);
     if (forWrite && session.awaitingFreshMeters) throw new Error('Wait for a fresh meter sample before changing settings.');
     return session as ReadySession;
+  }
+
+  private presetSession(forWrite: boolean, reviewedActive?: ReviewedActivePreset): ReadySession {
+    const live = this.live;
+    if (live?.kind !== 'usb') return this.lanSession(forWrite);
+    const session = this.readySession(false, 'presets');
+    if (!session.transport.usbPresetReadable) throw new Error('Preset reads are unavailable on this USB connection.');
+    if (forWrite) {
+      if (!session.transport.usbPresetWritable) throw new Error('Presets are read-only on this USB connection.');
+      if (!reviewedActive) throw new Error('Read the active preset before changing it.');
+      if (session.presetChange) throw new Error('Wait for the current preset change to finish.');
+      if (session.awaitingFreshMeters) throw new Error('Wait for a fresh meter sample before changing settings.');
+    }
+    return session;
   }
 
   private filterEditSession(operation?: 'crossover'): ReadySession {

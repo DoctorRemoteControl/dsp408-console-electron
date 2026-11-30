@@ -4,8 +4,8 @@ import fs from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { CROSSOVER_MAX_Q, CROSSOVER_MODES, MAX_FREQUENCY_RAW, compressorChannels, decodeCompressorRecord,
   decodeGateRecord, decodeLimiterRecord, decodePeqRecord,
-  encodeFrame, FrameDecoder, isAck, isMiniFirmware, isReply, peqBandCount } from './protocol.js';
-import type { DspTransport, UsbDevice } from './types.js';
+  encodeFrame, FrameDecoder, isAck, isCompactClassicFirmware, isMiniFirmware, isReply, peqBandCount, presetSlotCount } from './protocol.js';
+import type { DspTransport, Firmware, UsbDevice } from './types.js';
 import { isWindowsUsbSelector, listWindowsUsbDevices, openWindowsHid } from './windows-hid.js';
 
 const HID_CLASS = '/sys/class/hidraw';
@@ -132,8 +132,8 @@ function decodeReport(report: Buffer): Buffer | undefined {
   return new FrameDecoder().push(report.subarray(0, frameLength))[0];
 }
 
-function validateRequest(command: Buffer, miniConfirmed: boolean, miniLinks: boolean,
-  processingFirmware: ProcessingFirmware | undefined): void {
+function validateRequest(command: Buffer, presetFirmware: Firmware | undefined, presetWrites: boolean,
+  miniLinks: boolean, processingFirmware: ProcessingFirmware | undefined): void {
   if (command.length < 4 || command[0] !== 0 || command[1] !== 1 || command[2] !== command.length - 3) {
     throw new Error('Invalid DSP USB request.');
   }
@@ -146,16 +146,25 @@ function validateRequest(command: Buffer, miniConfirmed: boolean, miniLinks: boo
       break;
     case 0x14:
     case 0x22:
-      if (miniConfirmed && command.length === 4) return;
+      if (presetFirmware && command.length === 4) return;
       break;
     case 0x29:
-      if (miniConfirmed && command.length === 5 && command[4] < 30) return;
+      if (presetFirmware && command.length === 5 && command[4] < presetSlotCount(presetFirmware)) return;
+      break;
+    case 0x20:
+    case 0x21:
+      if (presetWrites && presetFirmware && command.length === 5 &&
+          command[4] >= (command[3] === 0x21 ? 1 : 0) && command[4] <= presetSlotCount(presetFirmware)) return;
+      break;
+    case 0x26:
+      if (presetWrites && command.length === 18 && /^[\x20-\x7e]{14}$/.test(command.subarray(4).toString('latin1')) &&
+          command.subarray(4).some(byte => byte !== 0x20)) return;
       break;
     case 0x27:
       if (command.length === 5 && command[4] <= 0x1f) return;
       break;
     case 0x12:
-      if (miniLinks && command.length === 4) return;
+      if ((miniLinks || presetWrites) && command.length === 4) return;
       break;
     case 0x3b: {
       const selector = command[4], mask = command[5];
@@ -204,8 +213,11 @@ function matchesReply(command: Buffer, reply: Buffer): boolean {
     case 0x27:
       return isReply(reply, 0x24) && reply[4] === command[4];
     case 0x12:
+    case 0x26:
     case 0x3b:
       return isReply(reply, 0x01);
+    case 0x20:
+    case 0x21:
     case 0x30:
     case 0x31:
     case 0x32:
@@ -225,7 +237,8 @@ export class UsbTransport implements DspTransport {
   private pending: PendingRequest | undefined;
   private io = Promise.resolve();
   private processingFirmware: ProcessingFirmware | undefined;
-  private miniConfirmed = false;
+  private presetFirmware: Firmware | undefined;
+  private presetWritesConfirmed = false;
   private miniLinkFirmwareConfirmed = false;
   private onClosing: ((closed: Promise<void>) => void) | undefined;
 
@@ -324,6 +337,14 @@ export class UsbTransport implements DspTransport {
     return this.processingFirmware !== undefined;
   }
 
+  get usbPresetReadable(): boolean {
+    return this.presetFirmware !== undefined;
+  }
+
+  get usbPresetWritable(): boolean {
+    return this.processingWritesSupported && this.presetWritesConfirmed;
+  }
+
   get usbMiniLinkAuthorized(): boolean {
     return this.miniLinkFirmwareConfirmed && Boolean(this.usbLinkEndpoint);
   }
@@ -361,7 +382,7 @@ export class UsbTransport implements DspTransport {
       throw new RangeError('Invalid DSP USB response timeout.');
     }
     const command = Buffer.from(payload);
-    validateRequest(command, this.miniConfirmed, this.usbMiniLinkAuthorized, this.processingFirmware);
+    validateRequest(command, this.presetFirmware, this.usbPresetWritable, this.usbMiniLinkAuthorized, this.processingFirmware);
     if (command[3] === 0x34 && !this.usbGainWritable) {
       throw new Error(this.processingWritesSupported
         ? 'USB gain requires a confirmed FIR408 V0113P identity.'
@@ -393,7 +414,8 @@ export class UsbTransport implements DspTransport {
         try {
           if (command[3] === 0x10 || command[3] === 0x13) {
             this.processingFirmware = undefined;
-            this.miniConfirmed = false;
+            this.presetFirmware = undefined;
+            this.presetWritesConfirmed = false;
             this.miniLinkFirmwareConfirmed = false;
           }
           if (await this.handle.write([...out]) !== OUTPUT_SIZE) throw new Error('Incomplete DSP USB report write.');
@@ -420,8 +442,15 @@ export class UsbTransport implements DspTransport {
                 else if (reply.subarray(4).equals(CLASSIC_IDENTITY)) this.processingFirmware = 'DSP408 V0104';
               }
               const name = reply.subarray(4).toString('latin1').replace(/^ +|[\x00 ]+$/g, '');
-              this.miniConfirmed = isMiniFirmware(name);
-              this.miniLinkFirmwareConfirmed = this.miniConfirmed && reply.subarray(4).equals(Buffer.from(name, 'ascii'));
+              const mini = isMiniFirmware(name);
+              const classic = isCompactClassicFirmware(name) || name === 'DSP408 V0104' || name === 'DSP408 V0104P';
+              const identity = reply.subarray(4);
+              const exact = identity.equals(Buffer.from(name, 'ascii'));
+              const classicPadding = classic && identity.equals(Buffer.from(name + ' ', 'ascii'));
+              this.presetWritesConfirmed = (exact || classicPadding) &&
+                (mini || classic || name === 'FIR408 V0113P' || name === 'FIR408 V0115P');
+              this.presetFirmware = this.presetWritesConfirmed || mini ? name as Firmware : undefined;
+              this.miniLinkFirmwareConfirmed = mini && exact;
             }
             this.clearPending();
             resolve(reply);
