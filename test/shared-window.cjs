@@ -107,6 +107,13 @@ async function exercise() {
     const form = page.locator("#host-connection form");
     await connectTcp(page, dsp.target.port);
     await page.waitForFunction(() => document.querySelectorAll(".channel-led").length === 12);
+    const settings = page.locator("#nav-diagnostics");
+    const settingsIcon = await settings.getAttribute("data-icon");
+    const gear = await settings.screenshot();
+    await settings.evaluate(button => { button.dataset.icon = "close"; });
+    const close = await settings.screenshot();
+    await settings.evaluate((button, icon) => { button.dataset.icon = icon; }, settingsIcon);
+    assert.ok(!gear.equals(close), "The local desktop page must paint distinct control symbols under its CSP");
     await page.locator("#nav-outputs").click();
     await page.locator("button[data-channel-tab=Out8]").click();
     await page.locator("#nav-eq").click();
