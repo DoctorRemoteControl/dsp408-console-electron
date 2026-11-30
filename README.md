@@ -164,6 +164,10 @@ observed with the front-panel LED off and the first observed with it on.
 Samples between those bounds have an unknown CLIP state. FIR408 V0115P
 uses its own firmware thresholds. Its three-byte meter samples omit the
 lowest byte and leave one ambiguous value at each transition.
+The browser meter uses the editor's amplitude scale. The V0113P API also
+retains its calibrated relative level in `level_db`. When synchronized
+limiter settings are available, the V0113P panel indicator stays off with
+ratio zero or the +20 dB bypass threshold, even if the raw activity bit is set.
 
 A successful Ethernet startup also displays the active preset slot and the
 name stored in the active configuration. It shows whichever field the DSP

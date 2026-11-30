@@ -203,6 +203,22 @@ test('decodes the twelve FIR408 meters and output limiter bits from the 46-byte 
   throws(() => decodeMeters(v0104, payload), /meter/i);
 });
 
+test('FIR408 raw LIMIT activity respects the synchronized panel controls', () => {
+  const payload = Buffer.alloc(46);
+  hex('01 00 2b 40').copy(payload);
+  payload[41] = 0xff;
+  const config = Buffer.alloc(1556);
+  [[0, 80], [15, 220], [15, 80]].forEach(([ratio, threshold], i) => {
+    config.writeUInt16LE(ratio, 658 + 108 * i);
+    config.writeUInt16LE(threshold, 666 + 108 * i);
+  });
+  const blocks = new Map(Array.from({ length: 32 }, (_, i) => [i, config.subarray(i * 50, (i + 1) * 50)] as const));
+  const outputs = decodeMeters(fir, payload, blocks).slice(4, 7);
+  deepStrictEqual(outputs.map(meter => meter.limiter), [true, true, true]);
+  deepStrictEqual(outputs.map(meter => meter.panelLimit), [false, false, true]);
+  equal(decodeMeters(fir, payload)[4].panelLimit, undefined);
+});
+
 test('FIR408 CLIP follows the per-channel measured or emulated bounds of its firmware', () => {
   for (const firmware of ['FIR408 V0113P', 'FIR408 V0115P'] as const) {
     const measured = firmware === 'FIR408 V0113P';

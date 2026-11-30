@@ -1495,6 +1495,14 @@ export function classicMeterBlocks(firmware: Firmware): readonly number[] {
   return [...blocks].sort((left, right) => left - right);
 }
 
+function firPanelLimit(channel: number, active: boolean, blocks: ReadonlyMap<number, Uint8Array>): boolean | undefined {
+  const address = limiterAddress('FIR408 V0113P', channel);
+  const ratio = readConfigurationField(blocks, address, 2)?.readUInt16LE();
+  const threshold = readConfigurationField(blocks, address + 8, 2)?.readUInt16LE();
+  if (ratio === 0 || threshold === CLASSIC_LIMITER_BYPASS_THRESHOLD) return false;
+  return ratio === undefined || threshold === undefined ? undefined : active;
+}
+
 function classicPanelLimit(
   firmware: Firmware, channel: number, compressor: boolean, limiter: boolean, blocks: ReadonlyMap<number, Uint8Array>,
 ): boolean | null {
@@ -1574,7 +1582,11 @@ export function decodeMeters(
     }
     const mask = 1 << (channel - FIRST_OUTPUT);
     const limiter = channel < FIRST_OUTPUT ? null : (payload[41] & mask) !== 0;
-    if (fir) return { levelDb, editorLevelDb, clip, limiter };
+    if (fir) {
+      const sample = { levelDb, editorLevelDb, clip, limiter };
+      const indicator = firmware === 'FIR408 V0113P' && limiter !== null ? firPanelLimit(channel, limiter, blocks) : undefined;
+      return indicator === undefined ? sample : { ...sample, panelLimit: indicator };
+    }
     if (limiter === null) return { levelDb, editorLevelDb, clip, limiter, compressor: null, panelLimit: null };
     const compressor = (payload[40] & mask) !== 0;
     const panelLimit = classicPanelLimit(firmware, channel, compressor, limiter, blocks);
