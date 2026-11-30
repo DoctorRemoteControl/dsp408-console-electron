@@ -10,7 +10,7 @@ const ack = encodeFrame(Buffer.from([1, 0, 1, 1]));
 
 async function fixture(
   t: TestContext, firmware: Firmware,
-  behavior: 'normal' | 'companion-changed' | 'target-changed' | 'wrong-ack' | 'missing-readback' = 'normal',
+  behavior: 'normal' | 'upper-route-changed' | 'companion-changed' | 'target-changed' | 'wrong-ack' | 'missing-readback' = 'normal',
 ) {
   const fir = firmware === 'FIR408 V0113P';
   const rowAddress = (output: number) => fir ? 576 + 108 * (output - 4) : 584 + 104 * (output - 4);
@@ -18,7 +18,7 @@ async function fixture(
   for (let output = 4; output < 12; output++) {
     const address = rowAddress(output);
     initial.copy(image, address);
-    if (fir) image[address] = 9;
+    if (fir) image.writeUInt16LE(9, address);
   }
   let wrote = false;
   const peer = await simulatedDsp(firmware, 'normal', (request, response) => {
@@ -28,6 +28,7 @@ async function fixture(
       if (command === 0x3a) image[address] = fir ? argument : (image[address] & 0xf0) | argument;
       else image.writeUInt16LE(request.readUInt16LE(6), address + 2 + 2 * argument);
       if (behavior === 'companion-changed') image[address + 8] ^= 0x01;
+      if (behavior === 'upper-route-changed') image[address + 1] ^= 1;
       if (behavior === 'target-changed') image[address] ^= 0x01;
       wrote = true;
       return behavior === 'wrong-ack' ? encodeFrame(Buffer.from([1, 0, 2, 1, 0])) : ack;
@@ -62,7 +63,7 @@ for (const firmware of ['DSP408 V0104', 'FIR408 V0113P'] as const) {
     assert.deepEqual(commands(start), (fir ? [11, 13, 15, 16, 18, 20, 22, 24, 26] : [11, 13, 15, 16, 17, 18, 20, 22, 24, 26])
       .map(block => [0x27, block]));
     const expected = Array.from({ length: 8 }, (_, output) => ({
-      index: output + 4, mask: 9, gainsDb: [0, -1, -20, -30], revision: '0918010e0150003c00',
+      index: output + 4, mask: 9, gainsDb: [0, -1, -20, -30], revision: fir ? '090018010e0150003c00' : '0918010e0150003c00',
     }));
     assert.deepEqual(matrix, expected);
 
@@ -74,7 +75,10 @@ for (const firmware of ['DSP408 V0104', 'FIR408 V0113P'] as const) {
     const reviewed = invalid[2]!.revision;
     await assert.rejects(controller.setRoute(6, 6, reviewed), /reliable|read the routing row/i);
     assert.ok(!commands(start).some(([cmd]) => cmd === 0x3a));
-    if (fir) assert.equal(invalid[3], null);
+    if (fir) {
+      assert.equal(invalid[3]?.mask, null);
+      assert.deepEqual(invalid[3]?.gainsDb, [0, -1, -20, -30]);
+    }
     assert.deepEqual(invalid[1], matrix[1]);
   });
 
@@ -83,12 +87,11 @@ for (const firmware of ['DSP408 V0104', 'FIR408 V0113P'] as const) {
     const before = (await controller.getMatrix())[2]!;
     const start = requests.length;
     const result = await controller.setMatrixGain(6, 3, -6.29, before.revision);
-    const fir = firmware === 'FIR408 V0113P';
     assert.equal(result.status, 'verified');
     assert.equal(result.row?.mask, before.mask);
-    assert.deepEqual(result.row?.gainsDb, [0, -1, -20, fir ? -6.3 : -6.2]);
+    assert.deepEqual(result.row?.gainsDb, [0, -1, -20, -6.2]);
     assert.deepEqual(commands(start), [
-      [0x27, 15], [0x27, 16], [0x41, 6, 3, fir ? 217 : 218, 0], [0x27, 15], [0x27, 16],
+      [0x27, 15], [0x27, 16], [0x41, 6, 3, 218, 0], [0x27, 15], [0x27, 16],
     ]);
   });
 }
@@ -156,14 +159,37 @@ test('matrix rejects invalid IPC edits without I/O', async t => {
   assert.deepEqual(commands(start), []);
 });
 
-test('V0104 matrix coarse gain follows the editor and preserves decimal boundaries', async t => {
-  const { controller, requests, commands } = await fixture(t, 'DSP408 V0104');
-  const row = (await controller.getMatrix())[2]!;
+for (const firmware of ['DSP408 V0104', 'FIR408 V0113P'] as const) {
+  test(`${firmware} matrix coarse gain follows the editor and preserves decimal boundaries`, async t => {
+    const { controller, requests, commands } = await fixture(t, firmware);
+    const row = (await controller.getMatrix())[2]!;
+    const start = requests.length;
+    const coarse = await controller.setMatrixGain(6, 3, -20.9, row.revision);
+    assert.equal(coarse.row?.gainsDb[3], -20.5);
+    const boundary = await controller.setMatrixGain(6, 3, -20.4, coarse.row!.revision);
+    assert.equal(boundary.row?.gainsDb[3], -20);
+    assert.deepEqual(commands(start).filter(([command]) => command === 0x41),
+      [[0x41, 6, 3, 79, 0], [0x41, 6, 3, 80, 0]]);
+  });
+}
+
+test('a nonzero FIR route high byte invalidates a reviewed row while preserving its gains', async t => {
+  const { controller, image, rowAddress, commands, requests } = await fixture(t, 'FIR408 V0113P');
+  const before = (await controller.getMatrix())[2]!;
   const start = requests.length;
-  const coarse = await controller.setMatrixGain(6, 3, -20.9, row.revision);
-  assert.equal(coarse.row?.gainsDb[3], -20.5);
-  const boundary = await controller.setMatrixGain(6, 3, -20.4, coarse.row!.revision);
-  assert.equal(boundary.row?.gainsDb[3], -20);
-  assert.deepEqual(commands(start).filter(([command]) => command === 0x41),
-    [[0x41, 6, 3, 79, 0], [0x41, 6, 3, 80, 0]]);
+  image[rowAddress(6) + 1] = 1;
+  const stale = await controller.setMatrixGain(6, 3, -18, before.revision);
+  assert.equal(stale.status, 'stale');
+  assert.equal(stale.row?.mask, null);
+  assert.deepEqual(stale.row?.gainsDb, [0, -1, -20, -30]);
+  await assert.rejects(controller.setRoute(6, 2, stale.row!.revision), /reliable|read the routing row/i);
+  assert.ok(!commands(start).some(([cmd]) => cmd === 0x3a || cmd === 0x41));
+});
+
+test('a high route byte change after a FIR gain write fails whole-row verification', async t => {
+  const { controller } = await fixture(t, 'FIR408 V0113P', 'upper-route-changed');
+  const result = await controller.setMatrixGain(6, 3, -18, '0918010e0150003c00');
+  assert.equal(result.status, 'mismatch');
+  assert.equal(result.row?.mask, null);
+  assert.deepEqual(result.row?.gainsDb, [0, -1, -20, -18]);
 });

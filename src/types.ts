@@ -94,7 +94,7 @@ export interface PeqEditResult {
 
 export interface MatrixRow {
   readonly index: number;
-  readonly mask: number;
+  readonly mask: number | null;
   readonly gainsDb: readonly (number | null)[];
   readonly revision: string;
 }

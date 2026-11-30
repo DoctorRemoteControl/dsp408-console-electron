@@ -932,19 +932,18 @@ export function readMatrixRecord(
 ): Buffer | null {
   const compact = supportsCompactMatrix(firmware);
   const row = readConfigurationField(blocks, matrixAddress(firmware, output), compact ? 6 : MATRIX_ROW_SIZE);
-  if (!row || compact) return row;
-  // FIR stores one route byte and padding. V0104 uses the low nibble of a LE16 word.
-  const mask = firmware === 'FIR408 V0113P' ? row[0] : row[0] & MATRIX_MAX_MASK;
-  return Buffer.concat([Buffer.from([mask]), row.subarray(2)]);
+  if (!row || compact || firmware === 'FIR408 V0113P') return row;
+  // Only the low nibble of the DSP408 V0104 route word selects inputs.
+  return Buffer.concat([Buffer.from([row[0] & MATRIX_MAX_MASK]), row.subarray(2)]);
 }
 
 export function decodeMatrixRow(index: number, record: Buffer | null): MatrixRow | null {
-  if (!record || (record.length !== 6 && record.length !== MATRIX_REVISION_SIZE)) return null;
-  const compact = record.length === 6;
-  const mask = compact ? record.readUInt16LE(0) : record[0];
-  if (mask > (compact ? 3 : MATRIX_MAX_MASK)) return null;
+  if (!record || ![6, MATRIX_REVISION_SIZE, MATRIX_ROW_SIZE].includes(record.length)) return null;
+  const routeBytes = record.length === MATRIX_REVISION_SIZE ? 1 : 2;
+  const rawMask = record.readUIntLE(0, routeBytes);
+  const mask = rawMask <= (record.length === 6 ? 3 : MATRIX_MAX_MASK) ? rawMask : null;
   const gainsDb = [];
-  for (let offset = compact ? 2 : 1; offset < record.length; offset += 2) {
+  for (let offset = routeBytes; offset < record.length; offset += 2) {
     const raw = record.readUInt16LE(offset);
     gainsDb.push(raw <= MATRIX_MAX_GAIN_RAW ? gainDb(raw) : null);
   }
@@ -972,13 +971,14 @@ export function matrixGainWrite(firmware: Firmware, output: number, input: numbe
   if (!Number.isFinite(db) || db < -60 || db > 0) {
     throw new RangeError('Matrix gain must be between -60 and 0 dB.');
   }
-  const raw = firmware === 'DSP408 V0104' || compact ? editorV105MatrixGain(db) : encodeGain(db);
+  const raw = editorMatrixGain(db);
   const value = Buffer.from([raw & 0xff, raw >>> 8]);
   const selector = compact ? output - 2 : output;
-  return { payload: requestCommand(0x41, [selector, input, ...value]), offset: (compact ? 2 : 1) + 2 * input, value };
+  const routeBytes = compact || firmware === 'FIR408 V0113P' ? 2 : 1;
+  return { payload: requestCommand(0x41, [selector, input, ...value]), offset: routeBytes + 2 * input, value };
 }
 
-function editorV105MatrixGain(db: number): number {
+function editorMatrixGain(db: number): number {
   // The editor truncates decimal tenths before signed division in the coarse range.
   const scaled = Math.trunc(db * 10);
   // Undo multiplication rounding if it landed on a more negative decimal boundary.

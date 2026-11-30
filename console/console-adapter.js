@@ -487,7 +487,7 @@ export function createHost(api = globalThis.dsp408, store = globalThis.localStor
           })),
           settings_version: revision(
             op,
-            Object.fromEntries(rows.filter(Boolean).map((r) => [ids[r.index], r.gainsDb?.includes(null) ? null : r.revision]))
+            Object.fromEntries(rows.filter(Boolean).map((r) => [ids[r.index], r.mask == null || r.gainsDb?.includes(null) ? null : r.revision]))
           )
         };
       }

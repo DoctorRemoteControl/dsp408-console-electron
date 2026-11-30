@@ -69,9 +69,12 @@ for (const firmware of ['DSP204 V0104', 'DSP204 V0104P', 'DSP206 V0104', 'DSP206
     const stale = await controller.setRoute(4, 0, owner.row!.revision);
     assert.equal(stale.status, 'stale');
     storage.writeUInt16LE(0x8003, 304);
-    assert.equal((await controller.getMatrix())[0], null);
+    const invalidRoute = (await controller.getMatrix())[0]!;
+    assert.equal(invalidRoute?.mask, null);
+    assert.deepEqual(invalidRoute?.gainsDb, [-20, -0.1]);
     const invalid = await controller.setRoute(4, 0, stale.row!.revision);
-    assert.deepEqual(invalid, {status: 'stale', row: null});
+    assert.deepEqual(invalid, {status: 'stale', row: invalidRoute});
+    await assert.rejects(controller.setRoute(4, 0, invalidRoute.revision), /reliable/i);
     assert.equal(sent.length, 2);
     storage.writeUInt16LE(3, 304);
     corrupt = true;

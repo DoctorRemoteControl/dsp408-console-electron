@@ -249,9 +249,9 @@ decimal rounding and verified readback.
 
 The **Routing matrix** view reads the physical output rows on demand.
 Each row shows the input assignments and their crosspoint gains. To edit over Ethernet, choose the inputs that feed an
-output or adjust one crosspoint gain between −60 and 0 dB. The DSP408 V0104
-truncates typed gains according to its editor's steps. The FIR408 V0113P
-rounds to the nearest gain step. A write first checks the current row against
+output or adjust one crosspoint gain between −60 and 0 dB. Matrix gain entries
+follow the editor steps toward zero. For example, entering −20.9 dB gives
+−20.5 dB. A write first checks the current row against
 the editor, then verifies the DSP acknowledgment and reads back the whole
 row. USB displays the matrix read-only on DSP408 V0104 and FIR408 V0113P.
 

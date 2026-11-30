@@ -1312,8 +1312,12 @@ export class DesktopController {
     session: ReadySession, index: number, revision: string, change: MatrixChange,
   ): Promise<MatrixEditResult> {
     const compact = supportsCompactMatrix(session.firmware);
-    const revisionPattern = compact ? /^[0-9a-f]{12}$/ : /^0[0-9a-f]{17}$/;
-    if (typeof revision !== 'string' || !revisionPattern.test(revision)) {
+    const fir = session.firmware === 'FIR408 V0113P';
+    // Existing FIR clients omitted the high route byte, which was zero on confirmed rows.
+    const reviewed = fir && typeof revision === 'string' && /^0[0-9a-f]{17}$/.test(revision)
+      ? revision.slice(0, 2) + '00' + revision.slice(2) : revision;
+    const revisionPattern = compact ? /^[0-9a-f]{12}$/ : fir ? /^0[0-9a-f]{19}$/ : /^0[0-9a-f]{17}$/;
+    if (typeof reviewed !== 'string' || !revisionPattern.test(reviewed)) {
       throw new Error('Read the routing row before changing it.');
     }
     const links = compact ? compactCrossoverLinkAddresses(session.firmware, index) : [];
@@ -1328,8 +1332,8 @@ export class DesktopController {
       };
       const before = await this.readStoredConfiguration(session, 'routing matrix', readCurrent);
       const observed = decodeMatrixRow(index, before.row);
-      if (before.row.toString('hex') !== revision) return { status: 'stale', row: observed };
-      if (!observed || observed.gainsDb.includes(null)) {
+      if (before.row.toString('hex') !== reviewed) return { status: 'stale', row: observed };
+      if (!observed || observed.mask === null || observed.gainsDb.includes(null)) {
         throw new Error('No reliable starting value is available for this routing row.');
       }
 

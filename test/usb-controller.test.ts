@@ -439,7 +439,7 @@ test('USB matrix reads only the needed blocks and rejects both writes', async t 
   const start = requests.length;
   const matrix = await controller.getMatrix();
   const row = matrix[2]!;
-  assert.deepEqual(row, { index: 6, mask: 9, gainsDb: [0, -1, -20, -30], revision: '0918010e0150003c00' });
+  assert.deepEqual(row, { index: 6, mask: 9, gainsDb: [0, -1, -20, -30], revision: '090018010e0150003c00' });
   assert.deepEqual(requests.slice(start).map(request => [...request.subarray(3)]),
     [11, 13, 15, 16, 18, 20, 22, 24, 26].map(block => [0x27, block]));
   const afterRead = requests.length;
