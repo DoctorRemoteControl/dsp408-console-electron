@@ -53,10 +53,12 @@ async function exercise() {
       await input.locator(".strip-disclosure").click();
       if (i === 0) {
         const slider = input.getByRole("slider", { name: "Target gain for InA" });
-        await slider.fill("-24.3");
+        assert.deepEqual(await slider.evaluate(field => [field.min, field.max, field.step]), ["0", "400", "1"]);
+        await slider.fill("71");
+        assert.equal(await slider.getAttribute("aria-valuetext"), "-24.5 dB");
         await input.getByRole("button", { name: "Apply gain to InA" }).click();
         await input.getByText(/Gain confirmed/).waitFor();
-        assert.equal(await slider.inputValue(), "-24.5");
+        assert.equal(await slider.inputValue(), "71");
         assert.match(await input.locator(".gain-now").textContent(), /[−-]24\.5/);
       } else {
         await input.getByText("Gain is read-only on this channel").waitFor();
