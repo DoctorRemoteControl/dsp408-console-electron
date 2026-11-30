@@ -63,7 +63,7 @@ for (const firmware of ['DSP408 V0104', 'FIR408 V0113P'] as const) {
     const previousMessage = controller.getSnapshot().message;
     const late = meterFrame(firmware, firmware === 'FIR408 V0113P' ? 0x3c26 : 0x3f00, 0x80);
     const fresh = meterFrame(firmware, firmware === 'FIR408 V0113P' ? 0x3b90 : 0x3e00, 0x01);
-    const expected = decodeMeters(firmware, fresh.subarray(2, -3)).map(({ levelDb, clip, limiter }) => ({ levelDb, clip, limiter }));
+    const expected = decodeMeters(firmware, fresh.subarray(2, -3)).map(({ levelDb, editorLevelDb, clip, limiter }) => ({ levelDb, editorLevelDb, clip, limiter }));
     assert.notEqual(expected[0].levelDb, decodeMeters(firmware, late.subarray(2, -3))[0].levelDb);
     await peer.awaitOriginalRequest();
     await waitFor(() => controller.getSnapshot().awaitingFreshMeters, 'the original request entered grace');
@@ -94,7 +94,7 @@ for (const firmware of ['DSP408 V0104', 'FIR408 V0113P'] as const) {
     await waitFor(() => !controller.getSnapshot().awaitingFreshMeters, 'the fresh sample restored live levels');
     const restored = controller.getSnapshot();
     assert.equal(restored.phase, 'connected');
-    assert.deepEqual(restored.channels.map(({ levelDb, clip, limiter }) => ({ levelDb, clip, limiter })), expected);
+    assert.deepEqual(restored.channels.map(({ levelDb, editorLevelDb, clip, limiter }) => ({ levelDb, editorLevelDb, clip, limiter })), expected);
     assert.equal(restored.message, previousMessage);
     assert.equal(restored.channels[11].gainWritable, true);
     assert.equal(restored.channels[11].muteWritable, true);

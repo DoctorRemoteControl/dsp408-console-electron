@@ -123,6 +123,7 @@ function channelRecord(c) {
     delay_ms: c.delayMs ?? null,
     phase: c.polarityInverted == null ? null : c.polarityInverted ? "inverted" : "normal",
     level_db: c.levelDb ?? null,
+    editor_level_db: c.editorLevelDb ?? null,
     clip: c.clip ?? null,
     limiter_active: c.limiter ?? null
   };

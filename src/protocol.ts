@@ -1528,7 +1528,7 @@ export function decodeMiniMeters(
         panelLimit = false;
       }
     }
-    return { levelDb, clip: null, limiter: null, panelLimit, outputDynamicsRaw };
+    return { levelDb, editorLevelDb: levelDb, clip: null, limiter: null, panelLimit, outputDynamicsRaw };
   });
   const gpioFlag = (value: number) => value === 0 ? false : value === 1 ? true : null;
   return { meters, input: { signal: gpioFlag(payload[29]), clip: gpioFlag(payload[30]) } };
@@ -1538,7 +1538,7 @@ export function decodeMeters(
   firmware: Firmware,
   payload: Uint8Array,
   blocks: ReadonlyMap<number, Uint8Array> = new Map(),
-): readonly Pick<ChannelState, 'levelDb' | 'clip' | 'limiter' | 'compressor' | 'panelLimit' | 'outputDynamicsRaw'>[] {
+): readonly Pick<ChannelState, 'levelDb' | 'editorLevelDb' | 'clip' | 'limiter' | 'compressor' | 'panelLimit' | 'outputDynamicsRaw'>[] {
   const classicMeterOnly = firmware === DSP408_V0104P || isCompactClassicFirmware(firmware);
   const profile = classicMeterOnly ? CLASSIC_PROFILE : profileFor(firmware);
   if (!isReply(payload, 0x40) || payload.length !== profile.meterSize) {
@@ -1552,31 +1552,33 @@ export function decodeMeters(
     const tail = payload[offset + 2];
     // The editor restores 0xBBAACC00 from the three transmitted bytes.
     const packed = ((raw << 16) | (tail << 8)) >>> 0;
-    let levelDb: number | null = null;
+    let levelDb: number | null = null, editorLevelDb: number | null = null;
     let clip: boolean | null = null;
     if (fir && payload[offset + 1] === 0xff) {
-      levelDb = firmware === 'FIR408 V0113P' ? -60 : -140;
+      editorLevelDb = -140;
+      levelDb = firmware === 'FIR408 V0113P' ? -60 : editorLevelDb;
       clip = false;
-    } else if (firmware === 'FIR408 V0113P') {
-      if (packed < 0x7f800000) {
-        levelDb = firMeterLevel(raw, tail);
-        const [off, on] = FIR_V0113P_CLIP_BOUNDS[channel];
-        if (packed <= off || packed >= on) clip = packed >= on;
-      }
     } else if (packed < 0x7f800000 || (!fir && packed === 0x80000000)) {
       float.setUint32(0, packed);
       const amplitude = float.getFloat32(0);
-      levelDb = 20 * Math.log10(amplitude === 0 ? 1e-7 : amplitude);
-      const clipWord = channel < FIRST_OUTPUT ? CLASSIC_INPUT_CLIP_WORD : CLASSIC_OUTPUT_CLIP_WORD;
-      if (packed !== clipWord) clip = amplitude > 0 && packed > clipWord;
+      editorLevelDb = 20 * Math.log10(amplitude === 0 ? 1e-7 : amplitude);
+      if (firmware === 'FIR408 V0113P') {
+        levelDb = firMeterLevel(raw, tail);
+        const [off, on] = FIR_V0113P_CLIP_BOUNDS[channel];
+        if (packed <= off || packed >= on) clip = packed >= on;
+      } else {
+        levelDb = editorLevelDb;
+        const clipWord = channel < FIRST_OUTPUT ? CLASSIC_INPUT_CLIP_WORD : CLASSIC_OUTPUT_CLIP_WORD;
+        if (packed !== clipWord) clip = amplitude > 0 && packed > clipWord;
+      }
     }
     const mask = 1 << (channel - FIRST_OUTPUT);
     const limiter = channel < FIRST_OUTPUT ? null : (payload[41] & mask) !== 0;
-    if (fir) return { levelDb, clip, limiter };
-    if (limiter === null) return { levelDb, clip, limiter, compressor: null, panelLimit: null };
+    if (fir) return { levelDb, editorLevelDb, clip, limiter };
+    if (limiter === null) return { levelDb, editorLevelDb, clip, limiter, compressor: null, panelLimit: null };
     const compressor = (payload[40] & mask) !== 0;
     const panelLimit = classicPanelLimit(firmware, channel, compressor, limiter, blocks);
-    return { levelDb, clip, limiter, compressor, panelLimit };
+    return { levelDb, editorLevelDb, clip, limiter, compressor, panelLimit };
   });
 }
 

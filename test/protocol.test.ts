@@ -183,13 +183,22 @@ test('decodes the twelve FIR408 meters and output limiter bits from the 46-byte 
   const [payload] = new FrameDecoder().push(frame);
   const meters = decodeMeters(fir, payload);
   equal(meters.length, 12);
-  deepStrictEqual(meters[0], { levelDb: 0.05, clip: false, limiter: null });
-  deepStrictEqual(meters[4], { levelDb: -6.09, clip: false, limiter: true });
-  deepStrictEqual(meters[11], { levelDb: 11.96, clip: false, limiter: true });
+  equal(meters[0].levelDb, 0.05);
+  equal(meters[0].editorLevelDb?.toFixed(2), '-39.86');
+  equal(meters[0].clip, false);
+  equal(meters[0].limiter, null);
+  equal(meters[4].levelDb, -6.09);
+  equal(meters[4].editorLevelDb?.toFixed(2), '-45.99');
+  equal(meters[4].clip, false);
+  equal(meters[4].limiter, true);
+  equal(meters[11].levelDb, 11.96);
+  equal(meters[11].editorLevelDb?.toFixed(2), '-28.01');
+  equal(meters[11].clip, false);
+  equal(meters[11].limiter, true);
   hex('30 3F 00 00 FF 00 35 3F 00').copy(payload, 4);
   const withClip = decodeMeters(fir, payload);
   equal(withClip[0].clip, false);
-  deepStrictEqual(withClip[1], { levelDb: -60, clip: false, limiter: null });
+  deepStrictEqual(withClip[1], { levelDb: -60, editorLevelDb: -140, clip: false, limiter: null });
   equal(withClip[2].clip, null);
   throws(() => decodeMeters(v0104, payload), /meter/i);
 });
@@ -214,11 +223,13 @@ test('FIR408 CLIP follows the per-channel measured or emulated bounds of its fir
         hex(invalid).copy(payload, offset);
         const sample = decodeMeters(firmware, payload)[channel];
         equal(sample.levelDb, null);
+        equal(sample.editorLevelDb, null);
         equal(sample.clip, null);
       }
       hex('ED FF 21').copy(payload, offset);
       const silent = decodeMeters(firmware, payload)[channel];
       equal(silent.levelDb, measured ? -60 : -140);
+      equal(silent.editorLevelDb, -140);
       equal(silent.clip, false);
     }
   }

@@ -229,6 +229,7 @@ export interface ChannelState {
   gainWritable: boolean;
   muteWritable: boolean;
   levelDb: number | null;
+  editorLevelDb?: number | null;
   clip: boolean | null;
   limiter: boolean | null;
   compressor?: boolean | null;

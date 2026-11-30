@@ -102,7 +102,7 @@ function emptyChannel(name: string, index: number): ChannelState {
   return {
     index, name, label: null, gainDb: null, muted: null, delayMs: null, polarityInverted: null,
     gainWritable: false, muteWritable: false, delayWritable: false, polarityWritable: false, crossover: null,
-    levelDb: null, clip: null, limiter: null,
+    levelDb: null, editorLevelDb: null, clip: null, limiter: null,
   };
 }
 
