@@ -22,6 +22,7 @@ async function checkLinkRecovery(page) {
     await page.locator("#host-connection summary").click();
     await page.locator("#host-disconnect").click();
     await connectTcp(page, peer.target.port);
+    await page.locator("#nav-outputs").click();
     await page.locator("#nav-channel").click();
     const panel = page.locator(".control-card").filter({ has: page.getByRole("heading", { name: "Channel links", exact: true }) });
     await panel.getByLabel("Bank").selectOption("outputs");
@@ -39,6 +40,7 @@ async function checkLinkRecovery(page) {
     // The new renderer must recover the persisted plan for this exact TCP peer.
     await page.reload();
     await connectTcp(page, peer.target.port);
+    await page.locator("#nav-outputs").click();
     await page.locator("#nav-channel").click();
     await panel.getByText("Out1 leads · Followers Out4").waitFor();
     assert.deepEqual(writes(), [[2, 9]]);
@@ -105,10 +107,10 @@ async function exercise() {
     const form = page.locator("#host-connection form");
     await connectTcp(page, dsp.target.port);
     await page.waitForFunction(() => document.querySelectorAll(".channel-led").length === 12);
-    await page.locator("#nav-channel").click();
-    await page.locator("#channel-select").selectOption("Out8");
+    await page.locator("#nav-outputs").click();
+    await page.locator("button[data-channel-tab=Out8]").click();
     await page.locator("#nav-eq").click();
-    assert.equal(await page.locator("#channel-select").inputValue(), "Out8");
+    assert.equal(await page.locator("button[data-channel-tab][aria-current=page]").getAttribute("data-channel-tab"), "Out8");
     await page.locator(".eq-point").first().waitFor();
     assert.equal(await page.locator(".eq-point").count(), 9);
     await page.locator("#nav-diagnostics").click();
@@ -145,7 +147,7 @@ async function exercise() {
       () => document.querySelector('.channel[data-channel="Out1"] .mute').getAttribute("aria-pressed") === "true"
     );
     await page.locator("#open-presets").click();
-    await page.locator("#nav-presets[aria-current=page]").waitFor();
+    await page.locator("#open-presets[aria-current=page]").waitFor();
     await page.getByRole("button", { name: "Read preset list" }).click();
     await page.locator("#mini-preset-slot").selectOption("U02");
     await page.locator("#mini-preset-name").fill("Bühne €");
@@ -157,6 +159,7 @@ async function exercise() {
     await page.locator("#mini-preset-slot").selectOption("U02");
     await page.getByRole("button", { name: "Load preset", exact: true }).click();
     await page.getByText(/Loaded in simulator.*U02/).waitFor();
+    await page.locator("#nav-common").click();
     await page.locator("#nav-overview").click();
     await page.waitForFunction(
       () => document.querySelector('.channel[data-channel="Out1"] .mute').getAttribute("aria-pressed") === "true"

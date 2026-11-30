@@ -33,7 +33,7 @@ npm start
 Use one active controller session per DSP.
 
 For a 4x4 Mini or Mini Pro V010, connect in **USB** mode on Linux or Windows
-x64. The meter view shows four inputs and four outputs. Use **Channels** for settings and channel links, and **Presets** for the preset directory. To try preset recall and store
+x64. The meter view shows four inputs and four outputs. Use **Channel settings** for settings and channel links, and **Presets** for the preset directory. To try preset recall and store
 offline, disconnect and choose **Simulator** in **Device connection**.
 [Mini USB settings](#mini-and-mini-pro-over-usb) · [Mini preset simulation](#mini-preset-simulation)
 
@@ -62,7 +62,7 @@ and limiter thresholds at connection time. Those values gate the raw
 activity for the panel LIMIT indicator. Reading or editing the output dynamics
 records over Ethernet also refreshes these values.
 **Crossovers** shows the stored high-pass and low-pass filters, and
-**Channels** shows channel links over Ethernet and USB. On Ethernet, you can edit either pass on an unlinked
+**Channel settings** shows channel links over Ethernet and USB. On Ethernet, you can edit either pass on an unlinked
 channel. The app checks the stored pair and the link settings before writing
 and verifies them after the DSP acknowledges the change. Over Ethernet, the
 channel cards provide gain and mute, and **Channel settings** provides delay.
@@ -74,8 +74,8 @@ PEQ gain is truncated toward zero in 0.1 dB steps.
 The Ethernet routing matrix shows InA and InB and the detected model's
 physical outputs. Route and crosspoint gain changes affect the selected
 output, including when that output is linked.
-Under **Dynamics**, select InA or InB for its gate, or select a physical
-output for its compressor and limiter.
+Select InA or InB under **Inputs** for its gate, or choose a channel under
+**Outputs** for its compressor and limiter.
 Threshold uses 0.5 dB steps. Each edit requires an unlinked target and checks
 the full gate record or both output dynamics records and their bank's link
 words before and after the write. The compact limiter has a fixed ratio.
@@ -83,7 +83,7 @@ words before and after the write. The compact limiter has a fixed ratio.
 ### DSP408 V0104P
 
 DSP408 V0104P shows high-pass and low-pass settings and link groups for
-InA–InD and Out1–Out8 under **Crossovers** and **Channels**. **Input gates**, **Output compressors** and
+InA–InD and Out1–Out8 under **Crossovers** and **Channel settings**. **Input gates**, **Output compressors** and
 **Limiters** read the stored dynamics settings on demand. Use Ethernet to
 change channel link groups. Crossovers, dynamics and test tone are read-only
 on both transports.
@@ -109,7 +109,7 @@ each output's combined compressor/limiter indicator. The output indicators
 use the ratio bytes captured at connection time. The USB connection reads all ten configuration blocks. Open **Channel** and select a
 channel to inspect its name, gain, mute, polarity, link group, input gate or
 output delay and compressor.
-The **Routing** and **Crossovers** views show the 4×4 on/off matrix and output filters.
+The **Common → Matrix** and the output **Crossovers** views show the 4×4 on/off matrix and output filters.
 The output EQ has seven bands with individual and global bypass. **Test tone**
 reads the saved input source and sine selector. **Presets** is a read-only
 directory view. It shows the active slot and live configuration name separately
@@ -124,7 +124,7 @@ Select an occupied slot to load it, or select any user slot to save. For an occu
 confirm the displayed slot and previous name. The original editors use the Windows
 ANSI code page. The simulation uses Windows-1252 and accepts 0–14 printable
 bytes, including accented letters and the euro sign. Short names are padded with spaces.
-Mute **Out1** in **Overview**, save to U02, load F00, then load U02 to compare the
+Mute **Out1** in **Common → Gain**, save to U02, load F00, then load U02 to compare the
 readback. Each model keeps its own simulated presets until the app closes.
 
 The embedded working image and three preset images come from offline runs of
@@ -187,7 +187,7 @@ bytes after the DSP acknowledgment.
 
 ### FIR408 V0113P signal path and coefficients
 
-In **Crossovers**, select an output, choose **IIR** or **FIR** under **Signal path**
+Select an output, open **Crossovers**, choose **IIR** or **FIR** under **Signal path**
 and select **Apply**. The DSP confirms the mode on Out1 through Out8 over Ethernet
 or direct USB. Confirmed IIR shows the stored high-pass and low-pass. Confirmed
 FIR shows the generator. On USB the output must be independent. Before activating
@@ -295,19 +295,19 @@ if either response fails. Startup and USB retain their normal meter deadline.
 ## Gain, crossovers, EQ and dynamics over direct USB
 
 Select **USB** in **Device connection** and connect. On FIR408 V0113P, open the
-channel strip in **Overview**, set **Target gain** and select **Apply**. The
+channel strip in **Common → Gain**, set **Target gain** and select **Apply**. The
 four inputs and eight outputs each have their own gain control when independent.
 The strip shows the confirmed gain from the DSP. A read-only strip displays
 a read-only message in its expanded controls.
 
-For FIR408 V0113P crossovers, open **Crossovers**, select an independent
-output and choose **IIR** to edit its high-pass or low-pass. Set the cutoff
+For FIR408 V0113P crossovers, select an independent
+output, open **Crossovers**, and choose **IIR** to edit its high-pass or low-pass. Set the cutoff
 and filter mode, then select **Apply high-pass** or **Apply low-pass**. Each
 edit verifies the stored pair, including both Q indices. Choose **FIR** in the
 same view to use the stored FIR filter.
 
-Use **EQ** for the frequency response and band controls. Use **Dynamics** for
-**Gate**, **Compressor** and **Limiter**. The selected channel carries across both tabs. Edit a value and select **Apply**. On DSP408 V0104 the compressor
+After choosing an input or output, open **PEQ** for its frequency response and band controls,
+or choose **Gate**, **Compressor** or **Limiter** on that channel. Edit a value and select **Apply**. On DSP408 V0104 the compressor
 belongs to each output. On FIR408 V0113P it belongs to each input. Both have
 input gates and output limiters.
 
@@ -342,7 +342,7 @@ DSP206 and DSP408 with V0104 or V0104P firmware, and the outputs on FIR408 V0113
 
 ## Channel link edits
 
-In **Channels**, open **Channel links** on DSP408 V0104/V0104P,
+In **Channel settings**, open **Channel links** on DSP408 V0104/V0104P,
 FIR408 V0115P and DSP204/DSP206 V0104/V0104P over Ethernet, or on Mini and Mini
 Pro V010 over USB. Mini and Mini Pro link edits require the exact USB firmware
 identity. Select other independent channels from the same input or output
@@ -357,7 +357,7 @@ member. Mini channel names and output routing stay local.
 **Apply or resume saved link edit** starts the checked write sequence. The app verifies both banks
 for each acknowledged row and reads the complete addressed configuration
 after completion. If a connection drops, reconnect to the same DSP and select
-**Apply or resume saved link edit** in **Channels**. The app checks the saved intent,
+**Apply or resume saved link edit** in **Channel settings**. The app checks the saved intent,
 preset and configuration, then continues from the next outstanding row.
 The plan persists across application restarts. **Discard saved link plan** clears
 the local plan. Any rows already written remain on the DSP.

@@ -35,8 +35,11 @@ async function exercise() {
     await page.addInitScript(() => { window.confirm = () => true; });
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));
-    const channel = page.locator("#channel-select");
     const tools = page.getByRole("group", { name: "Dynamics processors" });
+    async function selectInD() {
+      await page.locator("#nav-inputs").click();
+      await page.locator("button[data-channel-tab=InD]").click();
+    }
     async function editDynamics(shortcut, op, label, value) {
       await tools.getByRole("button", { name: shortcut, exact: true }).click();
       const form = page.locator('form[data-op="' + op + '"]');
@@ -64,8 +67,9 @@ async function exercise() {
         await input.getByText("Gain is read-only on this channel").waitFor();
         assert.equal(await input.locator(".gain-form").isVisible(), false);
       }
+      await page.locator("#nav-outputs").click();
       await page.locator("#nav-crossover").click();
-      await page.locator('.crossover-row[aria-controls="crossover-editor-Out8"]').click();
+      await page.locator("button[data-channel-tab=Out8]").click();
       const output = page.locator("#crossover-editor-Out8");
       const filters = output.locator('form[data-op="crossover"]');
       if (i === 0) {
@@ -96,20 +100,17 @@ async function exercise() {
         assert.equal(await filters.count(), 0);
         assert.equal(await output.locator('form[data-op="fir-mode"]').count(), 0);
       }
-      await page.locator("#nav-dynamics").click();
-      await channel.selectOption("Out8");
       await editDynamics("Limiter", "limiter", "Knee (dB)", "3");
       await page.locator("#nav-eq").click();
-      assert.equal(await channel.inputValue(), "Out8");
+      assert.equal(await page.locator("button[data-channel-tab][aria-current=page]").getAttribute("data-channel-tab"), "Out8");
       const eq = page.locator(".eq-editor");
       await eq.getByRole("group", { name: "EQ bands" }).getByRole("button", { name: "Band 9", exact: true }).click();
       await eq.getByLabel("Gain (dB)", { exact: true }).fill("2");
       await eq.getByRole("button", { name: "Apply", exact: true }).click();
       await eq.getByText("Change confirmed", { exact: true }).waitFor();
-      await page.locator("#nav-dynamics").click();
-      if (i === 0) await channel.selectOption("InD");
+      if (i === 0) await selectInD();
       await editDynamics("Compressor", i === 0 ? "input-compressor" : "output-compressor", "Threshold (dB)", "-6");
-      await channel.selectOption("InD");
+      if (i !== 0) await selectInD();
       await editDynamics("Gate", "gate", "Attack (ms)", "101");
       assert.deepEqual(await app.evaluate((_electron, id) => global.getFixtureWrites(id), name), [
         ...(i === 0 ? ["34004700", "320b2c01140c", "310baa00091d", "4c0b01", "4c0b00"] : []),
