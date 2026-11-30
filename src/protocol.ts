@@ -47,6 +47,12 @@ const CLASSIC_LIMITER_THRESHOLD_OFFSET = 6;
 const CLASSIC_LIMITER_BYPASS_THRESHOLD = 220;
 const CLASSIC_INPUT_CLIP_WORD = 0x3f353b00;
 const CLASSIC_OUTPUT_CLIP_WORD = 0x3fb4ce00;
+// Last observed OFF and first observed ON sample for each V0113P front-panel CLIP LED.
+const FIR_V0113P_CLIP_BOUNDS = [
+  [0x3f34f100, 0x3f35a000], [0x3f34f100, 0x3f364300], [0x3f343100, 0x3f35a000], [0x3f343100, 0x3f35a000],
+  [0x3fafe800, 0x3fbb9400], [0x3fafe800, 0x3fbb9400], [0x3fafe800, 0x3fbb9400], [0x3fafe800, 0x3fbb9400],
+  [0x3fafe800, 0x3fbb9400], [0x3fafe800, 0x3fbb9400], [0x3fb04e00, 0x3fbc6700], [0x3fb05400, 0x3fbc9200],
+] as const;
 const INPUT_COMPRESSOR_OFFSET = 128;
 const OUTPUT_COMPRESSOR_RECORD_SIZE = 10;
 const CLASSIC_LIMITER_RECORD_SIZE = 8;
@@ -549,8 +555,9 @@ export function delayWrite(channel: number, value: number): { payload: Buffer; r
   if (!Number.isFinite(value) || value < 0 || value > MAX_DELAY_RAW / DELAY_STEPS_PER_MS) {
     throw new RangeError('Delay must be between 0 and 680 ms.');
   }
-  // The editors truncate to whole wire steps. The UI prefills a round-trip-safe decimal.
-  const raw = Math.trunc(value * DELAY_STEPS_PER_MS);
+  let raw = Math.trunc(value * DELAY_STEPS_PER_MS);
+  // Binary64 multiplication can round up before truncation. Keep exact device readbacks.
+  if (value < raw / DELAY_STEPS_PER_MS) raw--;
   return { payload: requestCommand(0x38, [channel, raw & 0xff, raw >>> 8]), raw };
 }
 
@@ -1337,6 +1344,11 @@ export function expectedCompactPeqState(before: Buffer, band: number, target: Bu
   return expected;
 }
 
+export function nominalPeqQ(raw: number): number {
+  const scale = raw <= 20 ? 100 : raw <= 61 ? 10 : 1;
+  return Math.round(scale * 2 ** ((raw - 16) / 12)) / scale;
+}
+
 export function decodePeqRecord(index: number, record: Buffer | null): PeqBand | null {
   if (!record || (record.length !== PEQ_RECORD_SIZE + 1 && record.length !== PEQ_RECORD_SIZE + 2)) return null;
   const gain = record.readUInt16LE(0);
@@ -1346,7 +1358,7 @@ export function decodePeqRecord(index: number, record: Buffer | null): PeqBand |
   if (gain > 2 * PEQ_GAIN_OFFSET || frequency > MAX_FREQUENCY_RAW || qRaw > MAX_PEQ_Q_RAW || filterType === undefined) return null;
   return {
     index, frequencyHz: decodeFrequency(frequency), gainDb: (gain - PEQ_GAIN_OFFSET) / 10,
-    q: Math.max(0.4, 128 / Math.pow(1.0596, MAX_PEQ_Q_RAW - qRaw)), filterType, bypassed: record[6] === 1, revision: record.toString('hex'),
+    q: nominalPeqQ(qRaw), filterType, bypassed: record[6] === 1, revision: record.toString('hex'),
     ...(record.length === PEQ_RECORD_SIZE + 2 ? { globalBypassed: record[7] === 1 } : {}),
   };
 }
@@ -1521,24 +1533,25 @@ export function decodeMeters(
     const offset = 4 + channel * 3;
     const raw = uint16(payload, offset);
     const tail = payload[offset + 2];
-    let levelDb: number | null;
+    // The editor restores 0xBBAACC00 from the three transmitted bytes.
+    const packed = ((raw << 16) | (tail << 8)) >>> 0;
+    let levelDb: number | null = null;
     let clip: boolean | null = null;
-    if (firmware === 'FIR408 V0113P') {
-      const silent = payload[offset + 1] === 0xff;
-      levelDb = silent ? -60 : firMeterLevel(raw, tail);
-      // Only InA and InB have a confirmed FIR408 clipping threshold.
-      if (channel < 2) clip = !silent && raw >= 0x3f30;
-    } else {
-      // The editor restores 0xBBAACC00. The omitted byte straddles CLIP at the shared word.
-      const packed = ((raw << 16) | (tail << 8)) >>> 0;
+    if (fir && payload[offset + 1] === 0xff) {
+      levelDb = firmware === 'FIR408 V0113P' ? -60 : -140;
+      clip = false;
+    } else if (firmware === 'FIR408 V0113P') {
+      if (packed < 0x7f800000) {
+        levelDb = firMeterLevel(raw, tail);
+        const [off, on] = FIR_V0113P_CLIP_BOUNDS[channel];
+        if (packed <= off || packed >= on) clip = packed >= on;
+      }
+    } else if (packed < 0x7f800000 || (!fir && packed === 0x80000000)) {
       float.setUint32(0, packed);
       const amplitude = float.getFloat32(0);
-      levelDb = null;
-      if (Number.isFinite(amplitude) && amplitude >= 0) {
-        levelDb = 20 * Math.log10(amplitude === 0 ? 1e-7 : amplitude);
-        const clipWord = channel < FIRST_OUTPUT ? CLASSIC_INPUT_CLIP_WORD : CLASSIC_OUTPUT_CLIP_WORD;
-        if (!fir && packed !== clipWord) clip = amplitude > 0 && packed > clipWord;
-      }
+      levelDb = 20 * Math.log10(amplitude === 0 ? 1e-7 : amplitude);
+      const clipWord = channel < FIRST_OUTPUT ? CLASSIC_INPUT_CLIP_WORD : CLASSIC_OUTPUT_CLIP_WORD;
+      if (packed !== clipWord) clip = amplitude > 0 && packed > clipWord;
     }
     const mask = 1 << (channel - FIRST_OUTPUT);
     const limiter = channel < FIRST_OUTPUT ? null : (payload[41] & mask) !== 0;

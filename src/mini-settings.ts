@@ -1,4 +1,4 @@
-import { CROSSOVER_MODES, decodeTestToneWords, gainDb } from './protocol.js';
+import { CROSSOVER_MODES, decodeTestToneWords, gainDb, nominalPeqQ } from './protocol.js';
 
 const outputFilters = ['peak', 'low-shelf', 'high-shelf', 'lp12', 'hp12', 'allpass1', 'allpass2'];
 const frequencyHz = (raw: number) => raw <= 300 ? 1000 * 2 ** ((raw - 170) / 30) : null;
@@ -21,11 +21,10 @@ function peqBand(config: Buffer, start: number, bypassed: boolean) {
   const frequencyRaw = config.readUInt16LE(start + 2);
   const qRaw = config[start + 4];
   const typeRaw = config[start + 5];
-  const scale = qRaw <= 20 ? 100 : qRaw <= 61 ? 10 : 1;
   return {
     frequencyRaw, gainRaw, qRaw, typeRaw, frequencyHz: frequencyHz(frequencyRaw),
     gainDb: gainRaw <= 240 ? (gainRaw - 120) / 10 : null,
-    q: qRaw <= 100 ? Math.round(scale * 2 ** ((qRaw - 16) / 12)) / scale : null,
+    q: qRaw <= 100 ? nominalPeqQ(qRaw) : null,
     filterType: outputFilters[typeRaw] ?? 'unknown', bypassed,
   };
 }

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import { DesktopController } from '../src/controller.js';
-import { encodeFrame, encodePeqTarget } from '../src/protocol.js';
+import { decodePeqRecord, encodeFrame, encodePeqTarget } from '../src/protocol.js';
 import type { Firmware } from '../src/types.js';
 import { simulatedDsp } from './simulated-dsp.js';
 
@@ -17,6 +17,21 @@ test('PEQ selectors match the original gain and Q encoders at their boundaries',
   ]) {
     const target = encodePeqTarget({ ...common, frequencyHz, q });
     assert.deepEqual([target.readUInt16LE(0), target.readUInt16LE(2), target[4]], [5, frequencyRaw, qRaw]);
+  }
+});
+
+test('all 101 nominal Q labels select their original wire positions on another band', () => {
+  const labels = [
+    .4, .42, .45, .47, .5, .53, .56, .59, .63, .67, .71, .75, .79, .84, .89, .94, 1, 1.06, 1.12, 1.19, 1.26,
+    1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 2, 2.1, 2.2, 2.4, 2.5, 2.7, 2.8, 3, 3.2, 3.4, 3.6, 3.8, 4, 4.2, 4.5,
+    4.8, 5, 5.3, 5.7, 6, 6.3, 6.7, 7.1, 7.6, 8, 8.5, 9, 9.5, 10.1, 10.7, 11.3, 12, 12.7, 13.5,
+    14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 27, 29, 30, 32, 34, 36, 38, 40, 43, 45, 48, 51, 54, 57,
+    60, 64, 68, 72, 76, 81, 85, 91, 96, 102, 108, 114, 121, 128,
+  ];
+  for (const [raw, q] of labels.entries()) {
+    const band = decodePeqRecord(0, Buffer.from([120, 0, 170, 0, raw, 0, 0]))!;
+    assert.equal(band.q, q);
+    assert.equal(encodePeqTarget(band)[4], raw);
   }
 });
 
@@ -86,7 +101,7 @@ test('V0104 PEQ reads only selected input blocks and verifies a band split acros
   assert.equal(bands[0], null);
   assert.equal(bands[7]?.bypassed, true);
   const before = bands[2];
-  assert.deepEqual(before, { index: 2, frequencyHz: 1000, gainDb: 0, q: 128 / Math.pow(1.0596, 79), filterType: 'peak', bypassed: false, revision: '7800aa00150000' });
+  assert.deepEqual(before, { index: 2, frequencyHz: 1000, gainDb: 0, q: 1.3, filterType: 'peak', bypassed: false, revision: '7800aa00150000' });
   if (!before) assert.fail('The split band should decode.');
   start = requests.length;
 
@@ -117,14 +132,14 @@ test('FIR PEQ reads a split output record and bypass from the high byte', async 
 });
 
 for (const firmware of ['DSP408 V0104', 'FIR408 V0113P'] as const) {
-  test(`${firmware} displays a Q estimate but preserves the exact selector on gain-only edits`, async t => {
+  test(`${firmware} displays nominal Q but preserves the exact selector on gain-only edits`, async t => {
     const base = firmware === 'FIR408 V0113P' ? 1360 : 1328;
     const maskAddress = firmware === 'FIR408 V0113P' ? 1458 : 1434;
     const { controller, data, requests, commands } = await fixture(t, firmware, 11, base, maskAddress);
     data[base + 8 * 6 + 4] = 93;
     const before = (await controller.getPeq(11))[8]!;
-    assert.equal(before.q, 128 / Math.pow(1.0596, 7));
-    assert.equal(encodePeqTarget(before)[4], 94, 'Converting this estimated Q back to a selector would drift.');
+    assert.equal(before.q, 85);
+    assert.equal(encodePeqTarget(before)[4], 93);
 
     const start = requests.length;
     const result = await controller.setPeq(11, 8, { ...before, gainDb: 1 }, before.revision);

@@ -184,14 +184,44 @@ test('decodes the twelve FIR408 meters and output limiter bits from the 46-byte 
   const meters = decodeMeters(fir, payload);
   equal(meters.length, 12);
   deepStrictEqual(meters[0], { levelDb: 0.05, clip: false, limiter: null });
-  deepStrictEqual(meters[4], { levelDb: -6.09, clip: null, limiter: true });
-  deepStrictEqual(meters[11], { levelDb: 11.96, clip: null, limiter: true });
+  deepStrictEqual(meters[4], { levelDb: -6.09, clip: false, limiter: true });
+  deepStrictEqual(meters[11], { levelDb: 11.96, clip: false, limiter: true });
   hex('30 3F 00 00 FF 00 35 3F 00').copy(payload, 4);
   const withClip = decodeMeters(fir, payload);
-  equal(withClip[0].clip, true);
+  equal(withClip[0].clip, false);
   deepStrictEqual(withClip[1], { levelDb: -60, clip: false, limiter: null });
   equal(withClip[2].clip, null);
   throws(() => decodeMeters(v0104, payload), /meter/i);
+});
+
+test('FIR408 CLIP follows the per-channel measured or emulated bounds of its firmware', () => {
+  for (const firmware of ['FIR408 V0113P', 'FIR408 V0115P'] as const) {
+    const measured = firmware === 'FIR408 V0113P';
+    const payload = Buffer.alloc(46);
+    hex('01 00 2B 40').copy(payload);
+    const bounds = measured ? [
+      [0x3f34f1, 0x3f35a0], [0x3f34f1, 0x3f3643], [0x3f3431, 0x3f35a0], [0x3f3431, 0x3f35a0],
+      ...Array(6).fill([0x3fafe8, 0x3fbb94]), [0x3fb04e, 0x3fbc67], [0x3fb054, 0x3fbc92],
+    ] : [...Array(4).fill([0x3f353a, 0x3f353c]), ...Array(8).fill([0x3fb4cd, 0x3fb4cf])];
+    for (const [channel, [off, on]] of bounds.entries()) {
+      const offset = 4 + channel * 3;
+      for (const [packed, expected] of [[off, false], [off + 1, null], [on - 1, null], [on, true]] as const) {
+        payload.writeUInt16LE(packed >>> 8, offset);
+        payload[offset + 2] = packed & 0xff;
+        equal(decodeMeters(firmware, payload)[channel].clip, expected);
+      }
+      for (const invalid of ['00 80 00', '80 BF 00', '80 7F 00', 'C0 7F 00']) {
+        hex(invalid).copy(payload, offset);
+        const sample = decodeMeters(firmware, payload)[channel];
+        equal(sample.levelDb, null);
+        equal(sample.clip, null);
+      }
+      hex('ED FF 21').copy(payload, offset);
+      const silent = decodeMeters(firmware, payload)[channel];
+      equal(silent.levelDb, measured ? -60 : -140);
+      equal(silent.clip, false);
+    }
+  }
 });
 
 test('uses the V0104 Float32 meter levels and leaves invalid samples unknown', () => {
@@ -348,10 +378,18 @@ test('crossover frequency display preserves all 301 wire selections and midpoint
   equal(decodeCrossoverPair(invalid), null);
 });
 
-test('truncating six-decimal upward-safe delay inputs preserves every stored wire value', () => {
+test('delay preserves each sample and truncates the immediately lower binary64 input', () => {
+  const bits = Buffer.alloc(8);
   for (let raw = 0; raw <= 65280; raw++) {
     const safe = Math.ceil(raw * 1_000_000 / 96) / 1_000_000;
     equal(delayWrite(0, safe).raw, raw);
+    const readback = raw / 96;
+    equal(delayWrite(0, readback).raw, raw);
+    if (raw) {
+      bits.writeDoubleLE(readback);
+      bits.writeBigUInt64LE(bits.readBigUInt64LE() - 1n);
+      equal(delayWrite(0, bits.readDoubleLE()).raw, raw - 1);
+    }
   }
   throws(() => delayWrite(0, -0.001), RangeError);
   throws(() => delayWrite(0, 680.001), RangeError);

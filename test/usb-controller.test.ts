@@ -422,7 +422,7 @@ test('Read-only USB PEQ session reads only the selected channel on demand and re
 
   const start = requests.length;
   const before = (await controller.getPeq(11))[8]!;
-  assert.deepEqual(before, { index: 8, frequencyHz: 1000, gainDb: 0, q: 128 / Math.pow(1.0596, 79), filterType: 'peak', bypassed: true, revision: '7800aa00150001' });
+  assert.deepEqual(before, { index: 8, frequencyHz: 1000, gainDb: 0, q: 1.3, filterType: 'peak', bypassed: true, revision: '7800aa00150001' });
   assert.deepEqual(requests.slice(start).map(request => [...request.subarray(3)]), [[0x27, 27], [0x27, 28], [0x27, 29]]);
   const afterRead = requests.length;
   await assert.rejects(controller.setPeq(11, 8, { ...before, bypassed: false }, before.revision), /read-only.*USB/);

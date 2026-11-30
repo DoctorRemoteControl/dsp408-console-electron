@@ -159,6 +159,12 @@ threshold. The shared boundary value leaves CLIP unknown. The LIMIT indicator
 combines the compressor and limiter activity using the stored ratio and
 threshold.
 
+FIR408 V0113P reports CLIP for all twelve channels using the last sample
+observed with the front-panel LED off and the first observed with it on.
+Samples between those bounds have an unknown CLIP state. FIR408 V0115P
+uses its own firmware thresholds. Its three-byte meter samples omit the
+lowest byte and leave one ambiguous value at each transition.
+
 A successful Ethernet startup also displays the active preset slot and the
 name stored in the active configuration. It shows whichever field the DSP
 provides. The factory slot appears as `F00`.
@@ -245,9 +251,8 @@ channels of DSP408 V0104 and FIR408 V0113P.
 The editor reloads a band before writing, shows any intervening changes for
 review, and verifies the DSP acknowledgment, stored band fields and its own
 bypass bit after each write.
-Displayed Q values are estimates from the DSP selector curve. An unedited Q
-keeps its exact stored selector in an outgoing write. Explicit Q edits use
-decimal rounding and verified readback.
+The console shows the original editor's 101 Q labels. For example, selector 38
+displays as 3.6. Entering that value on another band selects the same position.
 
 The **Routing matrix** view reads the physical output rows on demand.
 Each row shows the input assignments and their crosspoint gains. To edit over Ethernet, choose the inputs that feed an
