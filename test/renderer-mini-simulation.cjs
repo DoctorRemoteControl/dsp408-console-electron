@@ -51,10 +51,9 @@ async function exercise(win) {
       window.confirm = () => true;
     });
     await click("#open-presets");
-    await waitFor(() => document.querySelector("#presets-panel button"));
-    await click("#presets-panel button");
     await waitFor(() => document.querySelector("#mini-preset-slot")?.options.length === 31);
-    await choose("#mini-preset-slot", "U02");
+    await click('.preset-slot[data-slot="U02"] .preset-radio');
+    assert.equal(await evaluate(() => document.querySelector("#mini-preset-slot").value), "U02");
     const name = "Bühne € – Über";
     await evaluate((value) => {
       const field = document.querySelector("#mini-preset-name");

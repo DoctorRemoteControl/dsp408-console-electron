@@ -546,6 +546,7 @@ export function createHost(api = globalThis.dsp408, store = globalThis.localStor
         }
         return {
           ...metadata,
+          active_slot: slotId(dir.active.slot),
           active_name: dir.active.name,
           slots: dir.slots
             .filter((r) => r.slot > 0)

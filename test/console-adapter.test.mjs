@@ -35,6 +35,7 @@ test("FIR408 over native TCP preserves Out8 gain, readback, preset and stale ses
     assert.equal(matrix.outputs[7].inputs[3].channel, "InD");
     const dirs = await host.request("presets-json");
     assert.equal(dirs.slots.length, 19);
+    assert.equal(dirs.active_slot, "F00");
     await host.disconnect();
     await host.connect(target);
     await assert.rejects(host.request("gain", { method: "POST", body }), { httpStatus: 409 });
@@ -204,6 +205,7 @@ test("Mini USB readback offers four physical outputs, seven EQ bands and a read-
   const directory = await host.request("presets-json");
   assert.equal(directory.slots.at(-1).slot, "U30");
   assert.equal(directory.active_name, image.active.name);
+  assert.equal(directory.active_slot, "U07");
   for (const operation of ["peq", "test-tone-sine", "preset-store", "simulation-store", "simulation-recall"]) {
     assert.ok(!profile.writes.includes(operation));
     await assert.rejects(host.request(operation, { method: "POST", body: {} }), { httpStatus: 403 });

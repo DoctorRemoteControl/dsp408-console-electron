@@ -149,7 +149,8 @@ async function exercise() {
     await page.locator("#open-presets").click();
     await page.locator("#open-presets[aria-current=page]").waitFor();
     await page.getByRole("button", { name: "Read preset list" }).click();
-    await page.locator("#mini-preset-slot").selectOption("U02");
+    await page.locator('.preset-slot[data-slot="U02"]').click();
+    assert.equal(await page.locator("#mini-preset-slot").inputValue(), "U02");
     await page.locator("#mini-preset-name").fill("Bühne €");
     await page.getByRole("button", { name: "Save preset", exact: true }).click();
     await page.getByText(/Saved in simulator.*U02/).waitFor();
