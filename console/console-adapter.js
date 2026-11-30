@@ -193,7 +193,7 @@ function describeDevice(state) {
     if (full || mini) {
       readable("peq-json", mini ? outputs : all);
       readable("matrix-json", outputs);
-      if (full && (tcp || usbProcessing)) editable("peq", processingTargets(all));
+      if (full && (tcp || usbProcessing)) editable("peq", enabled(c => c.linkGroup?.members.length === 1));
       if (full && tcp) {
         editable("route", outputs);
         editable("matrix-gain", outputs);

@@ -4,6 +4,19 @@ import { DesktopController } from '../src/controller.js';
 import { usbProcessingPeer } from './usb-processing-fixture.js';
 
 for (const firmware of ['FIR408 V0113P', 'DSP408 V0104'] as const) {
+  test(`${firmware} HID rejects collateral changes to a neighboring PEQ band after an ACK`, async t => {
+    const peer = usbProcessingPeer(firmware);
+    const controller = new DesktopController(async () => peer.open());
+    t.after(() => controller.disconnect());
+    await controller.connect({ transport: 'usb', devicePath: '/dev/hidraw9' });
+    const eq = (await controller.getPeq(11))[8]!;
+    const previousBandEnd = firmware === 'FIR408 V0113P' ? 1407 : 1375;
+    peer.changeAfterWrite = () => { peer.image[previousBandEnd] ^= 1; };
+    await assert.rejects(controller.setPeq(11, 8, { ...eq, gainDb: 2 }, eq.revision), /verified/);
+    assert.equal(controller.getSnapshot().phase, 'error');
+    assert.equal(peer.requests.filter(packet => packet[3] === 0x33).length, 1);
+  });
+
   test(`${firmware} HID verifies EQ, gate, compressor and limiter with their native field layouts`, async t => {
     const peer = usbProcessingPeer(firmware);
     const controller = new DesktopController(async () => peer.open());

@@ -141,6 +141,7 @@ test("compact TCP recovery survives renderer recreation and resumes only the unf
 test("FIR Out8 PEQ change uses band nine and the review revision on the native wire", async () => {
   const { encodeFrame } = await import("../dist/src/protocol.js");
   const image = Buffer.alloc(1556);
+  for (let output = 0; output < 8; output++) image.writeUInt16LE(1 << output, 674 + 108 * output);
   for (let band = 0; band < 9; band++) Buffer.from("7800aa001500", "hex").copy(image, 1360 + band * 6);
   const peer = await simulatedDsp("FIR408 V0113P", "normal", (packet, original) => {
     if (packet[3] === 0x27) {
@@ -263,6 +264,20 @@ test("direct USB processing capabilities follow the native identity check, chann
   assert.equal(profile.writeChannels["--set-limiter"].includes("Out4"), false);
   state.firmware = "DSP408 V0104P";
   assert.deepEqual((await host.describe()).writes, []);
+});
+
+test("full-size Ethernet PEQ capabilities exclude followers, linked owners and unknown groups", async () => {
+  for (const firmware of ["FIR408 V0113P", "DSP408 V0104"]) {
+    const state = {
+      firmware, phase: "connected", transport: "tcp",
+      channels: ["InA", "InB", "InC", "InD", "Out1"].map((name, index) => ({
+        index, name, linkGroup: index < 2 ? { owner: 0, members: [0, 1] } :
+          index === 2 ? null : { owner: index, members: [index] }
+      }))
+    };
+    const host = createHost({ getSnapshot: () => state }, storage(), storage());
+    assert.deepEqual((await host.describe()).writeChannels["--set-peq"], ["InD", "Out1"]);
+  }
 });
 
 for (const firmware of ["FIR408 V0113P", "DSP408 V0104"]) {

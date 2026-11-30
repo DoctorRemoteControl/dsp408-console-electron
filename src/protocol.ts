@@ -1344,6 +1344,23 @@ export function expectedCompactPeqState(before: Buffer, band: number, target: Bu
   return expected;
 }
 
+export function expectedPeqBlocks(
+  firmware: Firmware, channel: number, band: number, target: Buffer, before: ReadonlyMap<number, Uint8Array>,
+): Map<number, Buffer> {
+  const expected = new Map(peqBlocks(firmware, channel, band).map(block => [block, Buffer.from(before.get(block)!)]));
+  const start = peqAddress(firmware, channel, band);
+  for (let i = 0; i < PEQ_RECORD_SIZE; i++) {
+    const address = start + i;
+    expected.get(Math.floor(address / BLOCK_SIZE))![address % BLOCK_SIZE] = target[i];
+  }
+  const mask = peqMaskAddress(firmware, channel) + Math.floor(band / 8);
+  const block = expected.get(Math.floor(mask / BLOCK_SIZE))!;
+  const bit = 1 << (band % 8);
+  if (target[PEQ_RECORD_SIZE]) block[mask % BLOCK_SIZE] |= bit;
+  else block[mask % BLOCK_SIZE] &= ~bit;
+  return expected;
+}
+
 export function nominalPeqQ(raw: number): number {
   const scale = raw <= 20 ? 100 : raw <= 61 ? 10 : 1;
   return Math.round(scale * 2 ** ((raw - 16) / 12)) / scale;

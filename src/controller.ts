@@ -23,7 +23,7 @@ import {
   identifyFirmware, isAck, isCompactClassicFirmware, isFirWindowReply, isMeterOnlyFirmware, isMiniFirmware, isPresetNameAck, isReply, isUnlinkedChannel, limiterBlocks,
   limiterRecordSize, matrixBlocks, matrixGainWrite, matrixOutputIndices,
   matrixRouteWrite, muteWrite,
-  parameterBlock, peqBandCount, peqBlocks, peqWrite, polarityWrite, presetRecallRequest, presetSlotCount,
+  parameterBlock, peqBandCount, peqBlocks, expectedPeqBlocks, peqWrite, polarityWrite, presetRecallRequest, presetSlotCount,
   presetStoreRequest, readActivePresetName, readActivePresetSlot, readBlockReply, readBlockRequest,
   readChannelLinkGroups, readChannelNameRecord,
   readCompactOutputDynamicsRecord, readCompactPeqState, readCompressorRecord, readCrossoverRecord, readFirGeneratorRecord, readGateRecord, readLimiterRecord, readLinkWords, readMatrixRecord,
@@ -873,10 +873,9 @@ export class DesktopController {
     const firmware = session.firmware;
     const compact = supportsCompactPeq(firmware);
     if (!Number.isInteger(band)) throw new RangeError('Invalid PEQ band.');
-    const selectedBlocks = peqBlocks(firmware, index, band);
-    const links = compact ? compactCrossoverLinkAddresses(firmware, index) : [];
-    const blocks = compact ? [...new Set([...peqBlocks(firmware, index), ...links.map(link => Math.floor(link / BLOCK_SIZE))])]
-      : selectedBlocks;
+    const links = channelLinkAddresses(firmware, index);
+    const blocks = [...new Set([...peqBlocks(firmware, index, compact ? undefined : band),
+      ...links.map(link => Math.floor(link / BLOCK_SIZE))])];
     const revisionPattern = compact ? /^[0-9a-f]{12}0[01]0[01]$/ : /^[0-9a-f]{12}0[01]$/;
     if (typeof expectedRevision !== 'string' || !revisionPattern.test(expectedRevision)) {
       throw new Error('Read the PEQ band before changing it.');
@@ -891,32 +890,36 @@ export class DesktopController {
         return { record, data };
       };
       const before = await this.readStoredConfiguration(session, 'PEQ', readCurrent);
+      for (const [block, bytes] of before.data) session.blocks.set(block, bytes);
+      session.linkGroups = readChannelLinkGroups(firmware, session.blocks);
+      this.updateSnapshot(session, this.state.message);
       const observed = decodePeqRecord(band, before.record);
       if (before.record.toString('hex') !== expectedRevision) return { status: 'stale', band: observed };
       if (!observed) throw new Error('No reliable starting value is available for this PEQ band.');
 
       const selector = compact && index >= FIRST_OUTPUT ? index - 2 : index;
       const change = peqWrite(selector, observed, before.record, requested, target);
+      const topology = readLinkWords(links, before.data);
+      if (!isUnlinkedChannel(topology, index)) throw new Error('Linked channels or invalid link settings prevent PEQ edits.');
+      let expectedChannel: Buffer | null = null;
       if (compact) {
         const previous = readCompactPeqState(firmware, index, before.data);
         if (!previous) throw new Error('No reliable starting value is available for this PEQ band.');
-        const topology = readLinkWords(links, before.data);
-        if (!isUnlinkedChannel(topology, index)) {
-          throw new Error('Linked channels or invalid link settings prevent PEQ edits.');
-        }
-        const expected = expectedCompactPeqState(previous, band, change.expected);
-        const actual = await this.writeAndReadBack(session, change.payload, readCurrent);
-        const actualLinks = readLinkWords(links, actual.data);
-        if (!readCompactPeqState(firmware, index, actual.data)?.equals(expected) ||
-            topology.some((word, i) => word !== actualLinks[i])) {
-          const message = 'The PEQ change could not be verified. Reconnect and check the stored values.';
-          this.fail(session, message);
-          throw new Error(message);
-        }
-        return { status: 'verified', band: decodePeqRecord(band, actual.record) };
+        expectedChannel = expectedCompactPeqState(previous, band, change.expected);
       }
-      const actual = await this.writeWithUsbLinkCheck(session, index, change.payload, readCurrent);
-      return { status: actual.record.equals(change.expected) ? 'verified' : 'mismatch', band: decodePeqRecord(band, actual.record) };
+      const actual = await this.writeAndReadBack(session, change.payload, readCurrent);
+      const actualBand = decodePeqRecord(band, actual.record);
+      const actualLinks = readLinkWords(links, actual.data);
+      const sameSettings = compact
+        ? readCompactPeqState(firmware, index, actual.data)?.equals(expectedChannel!)
+        : [...expectedPeqBlocks(firmware, index, band, actual.record, before.data)]
+          .every(([block, bytes]) => bytes.equals(actual.data.get(block)!));
+      if (!actualBand || !sameSettings || topology.some((word, i) => word !== actualLinks[i])) {
+        const message = 'The PEQ change could not be verified. Reconnect and check the stored values.';
+        this.fail(session, message);
+        throw new Error(message);
+      }
+      return { status: actual.record.subarray(0, change.expected.length).equals(change.expected) ? 'verified' : 'mismatch', band: actualBand };
     });
   }
 

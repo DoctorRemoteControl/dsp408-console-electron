@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import { DesktopController } from '../src/controller.js';
-import { decodePeqRecord, encodeFrame, encodePeqTarget } from '../src/protocol.js';
+import { channelLinkAddresses, decodePeqRecord, encodeFrame, encodePeqTarget } from '../src/protocol.js';
 import type { Firmware } from '../src/types.js';
 import { simulatedDsp } from './simulated-dsp.js';
 
@@ -53,6 +53,8 @@ async function fixture(
   for (let band = 0; band < count; band++) record.copy(data, base + band * 6);
   data.writeUInt16LE(channel < 4 ? 0x80 : 0x100, maskAddress);
   let wrote = false;
+  const links = channelLinkAddresses(firmware, channel);
+  links.forEach((address, i) => data.writeUInt16LE(1 << i, address));
   const peer = await simulatedDsp(firmware, 'normal', (request, response) => {
     if (request[3] === 0x33) {
       assert.equal(request[4], channel);
@@ -75,7 +77,8 @@ async function fixture(
     const start = block * 50;
     for (let offset = 0; offset < payload.length - 5; offset++) {
       const address = start + offset;
-      if ((address >= base && address < base + count * 6) || (address >= maskAddress && address < maskAddress + 2)) {
+      if (links.some(link => address === link || address === link + 1) ||
+          (address >= base && address < base + count * 6) || (address >= maskAddress && address < maskAddress + 2)) {
         payload[5 + offset] = data[address];
       }
     }
@@ -109,10 +112,8 @@ test('V0104 PEQ reads only selected input blocks and verifies a band split acros
   assert.equal(result.status, 'verified');
   assert.equal(result.band?.gainDb, -0.1);
   assert.equal(result.band?.revision, '7700aa00160801');
-  assert.deepEqual(commands(start), [
-    [0x27, 4], [0x27, 5], [0x27, 28], [0x33, 1, 2, 119, 0, 170, 0, 22, 8, 1],
-    [0x27, 4], [0x27, 5], [0x27, 28],
-  ]);
+  const reads = [4, 5, 28, 3, 8, 11].map(block => [0x27, block]);
+  assert.deepEqual(commands(start), [...reads, [0x33, 1, 2, 119, 0, 170, 0, 22, 8, 1], ...reads]);
 });
 
 test('FIR PEQ reads a split output record and bypass from the high byte', async t => {
@@ -150,7 +151,7 @@ for (const firmware of ['DSP408 V0104', 'FIR408 V0113P'] as const) {
   });
 }
 
-test('PEQ rejects stale bypass bits, preserves the lowest frequency and ignores neighboring bits', async t => {
+test('PEQ rejects stale bypass bits and uncertain neighboring mask changes', async t => {
   const { controller, data, requests, commands } = await fixture(t, 'FIR408 V0113P', 11, 1360, 1458, 'neighbor-changed');
   data.set(Buffer.from('f00000000006', 'hex'), 1408);
   const before = (await controller.getPeq(11))[8]!;
@@ -159,16 +160,28 @@ test('PEQ rejects stale bypass bits, preserves the lowest frequency and ignores 
   const stale = await controller.setPeq(11, 8, { ...before, bypassed: false }, before.revision);
   assert.equal(stale.status, 'stale');
   assert.equal(stale.band?.bypassed, false);
-  assert.deepEqual(commands(start), [[0x27, 28], [0x27, 29]]);
+  assert.equal(commands(start).some(([cmd]) => cmd === 0x33), false);
 
   start = requests.length;
   const current = stale.band!;
-  const result = await controller.setPeq(11, 8, { ...current, bypassed: true }, current.revision);
-  assert.deepEqual(result, { status: 'verified', band: before });
-  assert.deepEqual(commands(start), [
-    [0x27, 28], [0x27, 29], [0x33, 11, 8, 240, 0, 0, 0, 0, 6, 1], [0x27, 28], [0x27, 29],
-  ]);
+  await assert.rejects(controller.setPeq(11, 8, { ...current, bypassed: true }, current.revision), /verified/);
+  assert.deepEqual(commands(start).filter(([cmd]) => cmd === 0x33), [[0x33, 11, 8, 240, 0, 0, 0, 0, 6, 1]]);
+  assert.equal(controller.getSnapshot().phase, 'error');
 });
+
+for (const firmware of ['DSP408 V0104', 'FIR408 V0113P'] as const) {
+  test(`${firmware} refuses a PEQ write when the reviewed channel has since joined a group`, async t => {
+    const fir = firmware === 'FIR408 V0113P';
+    const { controller, data, requests } = await fixture(t, firmware, 0, fir ? 80 : 94, fir ? 1436 : 1412);
+    const before = (await controller.getPeq(0))[0]!;
+    const [leader, follower] = channelLinkAddresses(firmware, 0);
+    data.writeUInt16LE(3, leader);
+    data.writeUInt16LE(0, follower);
+    await assert.rejects(controller.setPeq(0, 0, { ...before, bypassed: !before.bypassed }, before.revision), /[Ll]ink/);
+    assert.equal(requests.some(p => p[3] === 0x33), false);
+    assert.deepEqual(controller.getSnapshot().channels[1].linkGroup, { owner: 0, members: [0, 1] });
+  });
+}
 
 test('PEQ compares the individual bypass bit after ACK and returns the actual band', async t => {
   const { controller, requests } = await fixture(t, 'FIR408 V0113P', 11, 1360, 1458, 'bypass-mismatch');
@@ -189,7 +202,7 @@ for (const behavior of ['wrong-ack', 'missing-readback'] as const) {
     assert.equal(controller.getSnapshot().phase, 'error');
     assert.equal(commands(start).filter(([command]) => command === 0x33).length, 1);
     assert.deepEqual(commands(start).filter(([command]) => command === 0x27).map(([, block]) => block),
-      behavior === 'wrong-ack' ? [28, 29] : [28, 29, 28, 29]);
+      behavior === 'wrong-ack' ? [28, 29, 13, 15, 17, 19, 22, 24, 26] : [28, 29, 13, 15, 17, 19, 22, 24, 26, 28, 29]);
   });
 }
 

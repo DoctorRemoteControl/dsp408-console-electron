@@ -246,11 +246,11 @@ or USB. Inputs provide eight bands and outputs provide nine. Ethernet lets
 you set frequency (19.686266 to 20160 Hz), gain (−12 to +12 dB), Q (0.4 to 128),
 filter type and individual band bypass. PEQ gains use tenths of a dB toward zero.
 +3.19 dB reads back as +3.1 dB and −3.19 dB reads back as −3.1 dB.
-Direct USB offers these edits on independent
-channels of DSP408 V0104 and FIR408 V0113P.
-The editor reloads a band before writing, shows any intervening changes for
-review, and verifies the DSP acknowledgment, stored band fields and its own
-bypass bit after each write.
+On DSP408 V0104 and FIR408 V0113P, the editor checks that the channel is
+independent before writing over Ethernet or USB. It reloads the band and
+shows intervening changes for review. After the DSP acknowledges the write,
+the editor verifies the stored band, neighboring settings in the affected
+blocks, bypass bits and the channel link bank.
 The console shows the original editor's 101 Q labels. For example, selector 38
 displays as 3.6. Entering that value on another band selects the same position.
 
