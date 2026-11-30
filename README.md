@@ -34,11 +34,16 @@ npm start
   select the device and **Connect**. On Linux, follow the [device access
   instructions](#linux-usb). Windows x64 uses the bundled HIDAPI backend.
 
+Use **Add another DSP** to connect more processors. When two or more are
+connected, **Connected DSPs** shows live input and output levels for each.
+Select a device in the overview to edit its settings. **Disconnect** closes
+the selected connection and leaves the other devices connected.
+
 Use one active controller session per DSP.
 
 For a 4x4 Mini or Mini Pro V010, connect in **USB** mode on Linux or Windows
 x64. The meter view shows four inputs and four outputs. Use **Channel settings** for settings and channel links, and **Presets** to list, recall or save device presets. To try preset recall and store
-offline, disconnect and choose **Simulator** in **Device connection**.
+offline, choose **Simulator** in **Device connection**.
 [Mini USB settings](#mini-and-mini-pro-over-usb) · [Mini preset simulation](#mini-preset-simulation)
 
 ## Firmware support
@@ -121,14 +126,14 @@ from the directory names and occupancy for U01–U30, with F00 as the factory sl
 
 ## Mini preset simulation
 
-In **Device connection**, choose **Simulator**, select a firmware identity, and connect. Open **Presets**. The active slot and live name appear above the directory. F00
+In **Device connection**, choose **Simulator**, select a firmware identity and instance, and connect. Open **Presets**. The active slot and live name appear above the directory. F00
 recalls factory settings. U01 and U30 start with distinct stored settings.
 Select an occupied slot to load it, or select any user slot to save. For an occupied destination,
 confirm the displayed slot and previous name. The original editors use the Windows
 ANSI code page. The simulation uses Windows-1252 and accepts 0–14 printable
 bytes, including accented letters and the euro sign. Short names are padded with spaces.
 Mute **Out1** in **Common → Gain**, save to U02, load F00, then load U02 to compare the
-readback. Each model keeps its own simulated presets until the app closes.
+readback. Each simulator instance keeps its own presets until the app closes.
 
 The embedded working image and three preset images come from offline runs of
 the original Mini V010 build `20230511A` and Mini Pro V010 build `20230106A`.

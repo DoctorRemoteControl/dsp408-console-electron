@@ -114,7 +114,7 @@ function offline(phase: Snapshot['phase'], message: string | null = null,
   };
 }
 
-function validateTarget(target: ConnectionTarget): ConnectionTarget {
+export function validateTarget(target: ConnectionTarget): ConnectionTarget {
   if (target?.transport === 'usb') {
     if (typeof target.devicePath !== 'string' || !isUsbDevicePath(target.devicePath)) {
       throw new Error('The selected USB device is unavailable.');

@@ -130,6 +130,48 @@ function channelRecord(c) {
   if (Object.hasOwn(c, "panelLimit")) record.output_dynamics = { overview_indicator: c.panelLimit };
   return record;
 }
+
+function meterData(state) {
+  return {
+    firmware: state.firmware,
+    channels: state.channels.map(channelRecord),
+    preset_name: state.activePreset?.name ?? null,
+    active_slot: slotId(state.activePreset?.slot),
+    mini_input: state.miniInput,
+    source: state.transport === "simulation" ? "simulation" : "device"
+  };
+}
+
+function availableMeters(state) {
+  if (state.phase !== "connected") throw failure(state.message || "The device is disconnected.", 503);
+  if (state.awaitingFreshMeters) throw failure("Waiting for current levels.", 503);
+  return meterData(state);
+}
+
+function simulationSnapshot(sim, revisionOffset = 0) {
+  return {
+    phase: "connected",
+    firmware: sim.firmware,
+    transport: "simulation",
+    activePreset: sim.active,
+    channels: sim.channels.map((c, i) => ({ ...c, index: i, name: ids[i], linkGroup: sim.linkGroups?.[i] })),
+    testTone: sim.testTone,
+    simulationRevision: revisionOffset + sim.revision,
+    sim
+  };
+}
+
+function rethrow(error) {
+  // Electron IPC retains the native error message across the preload bridge.
+  if ([
+    "The selected device has changed.",
+    "The channel settings changed. Review the stored values before applying.",
+    "The active preset changed during the directory read.",
+    "Preset settings changed. Read settings again."
+  ].some((text) => error?.message?.includes(text))) throw stale();
+  if (error?.message?.includes("The device is disconnected.")) throw failure("The device is disconnected.", 503);
+  throw error;
+}
 function linkRows(state) {
   return splitBanks(
     state.channels.map((c) => {
@@ -306,12 +348,15 @@ function dynamicsRecord(record, channel) {
 }
 
 export function createHost(api = globalThis.dsp408, store = globalThis.localStorage, tab = globalThis.sessionStorage) {
-  let simulation = tab.getItem(simKey),
-    epoch = 0;
+  const multiDevice = typeof api?.getSelection === "function";
+  let selection = multiDevice ? Promise.resolve(api.getSelection()) : null;
+  let simulation = multiDevice ? null : tab.getItem(simKey);
+  let selected = multiDevice ? null : JSON.parse(tab.getItem("dsp408.electron.target") ?? "null");
+  let epoch = 0;
+  let switching = false;
   let nextVersion = Date.now() * 1000 + Math.floor(Math.random() * 999);
   const reads = new Map();
   let work = Promise.resolve();
-  let selected = JSON.parse(tab.getItem("dsp408.electron.target") ?? "null");
   function revision(scope, rows) {
     const signature = JSON.stringify(rows);
     if (reads.get(scope)?.signature !== signature) {
@@ -333,8 +378,10 @@ export function createHost(api = globalThis.dsp408, store = globalThis.localStor
   function clear() {
     epoch++;
     reads.clear();
-    simulation = null;
-    tab.removeItem(simKey);
+    if (!multiDevice) {
+      simulation = null;
+      tab.removeItem(simKey);
+    }
   }
   function plans() {
     const value = JSON.parse(store.getItem(savedPlansKey) ?? "[]");
@@ -361,27 +408,42 @@ export function createHost(api = globalThis.dsp408, store = globalThis.localStor
       ...(p.firTaps != null ? { fir_taps: p.firTaps } : {})
     };
   }
-  async function snapshot() {
-    if (!simulation) return api.getSnapshot();
-    const sim = await api.miniSimulation(simulation, { action: "read" });
-    return {
-      phase: "connected",
-      firmware: sim.firmware,
-      transport: "simulation",
-      activePreset: sim.active,
-      channels: sim.channels.map((c, i) => ({ ...c, index: i, name: ids[i], linkGroup: sim.linkGroups?.[i] })),
-      testTone: sim.testTone,
-      sim
-    };
+  async function snapshot(scopedApi, current) {
+    const firmware = current?.target?.transport === "simulation" ? current.device.firmware : simulation;
+    if (!firmware) return scopedApi.getSnapshot();
+    const sim = await scopedApi.miniSimulation(firmware, { action: "read" });
+    return simulationSnapshot(sim, current?.simulationRevisionOffset);
   }
   async function listTargets(transport) {
-    if (transport === "simulation") return miniModels.map((id) => ({ id, label: id }));
+    if (transport === "simulation") {
+      const targets = multiDevice ? miniModels.flatMap((model) => [model, model + " #2"]) : miniModels;
+      return targets.map((id) => ({ id, label: id }));
+    }
     if (transport === "usb")
       return (await api.listUsbDevices()).filter((d) => d.accessible).map((d) => ({ id: d.path, label: d.name }));
     return [];
   }
-  async function connect({ transport, address, port, id }) {
+  async function switchSelection(operation) {
+    if (switching) throw stale();
+    switching = true;
+    clear();
+    try {
+      await work;
+      const current = await selection;
+      selection = Promise.resolve(await operation(current.identity));
+    } catch (error) {
+      rethrow(error);
+    } finally {
+      switching = false;
+    }
+  }
+  async function connect({ transport, address, port, id, label }) {
     choice(transport, transports);
+    const target = transport === "tcp" ? { transport, host: address, port: Number(port) }
+      : transport === "usb" ? { transport, devicePath: id } : { transport, id };
+    if (multiDevice) {
+      return switchSelection((identity) => api.connectDevice({ ...target, label }, plans(), identity));
+    }
     clear();
     const ticket = epoch;
     if (transport === "simulation") {
@@ -393,8 +455,6 @@ export function createHost(api = globalThis.dsp408, store = globalThis.localStor
       simulation = id;
       tab.setItem(simKey, id);
     } else {
-      const target =
-        transport === "usb" ? { transport, devicePath: id } : { transport, host: address, port: Number(port) };
       const state = await api.connect(target, plans());
       if (ticket !== epoch) throw stale();
       if (state.phase !== "connected") throw failure(state.message || "Could not connect to the DSP.", 503);
@@ -405,11 +465,26 @@ export function createHost(api = globalThis.dsp408, store = globalThis.localStor
     tab.setItem("dsp408.electron.target", JSON.stringify(selected));
   }
   async function disconnect() {
+    if (multiDevice) return switchSelection((identity) => api.disconnectDevice(identity));
     clear();
     await api.disconnect();
   }
+  async function selectDevice(id) {
+    return switchSelection((identity) => api.selectDevice(id, identity));
+  }
+  async function readDeviceMeters(id, { signal } = {}) {
+    signal?.throwIfAborted();
+    try {
+      const result = await api.getDeviceSnapshot(id);
+      signal?.throwIfAborted();
+      return availableMeters(result.simulation ? simulationSnapshot(result.simulation) : result.snapshot);
+    } catch (error) {
+      signal?.throwIfAborted();
+      rethrow(error);
+    }
+  }
 
-  async function read(op, q, state, profile) {
+  async function read(op, q, state, profile, api) {
     const firmware = state.firmware,
       mini = miniModels.includes(firmware);
     const common = { firmware };
@@ -421,29 +496,17 @@ export function createHost(api = globalThis.dsp408, store = globalThis.localStor
         return { ...common, write_channels: profile.writeChannels };
       case "status":
       case "channel-status":
-      case "meters": {
-        const rows = state.channels.map(channelRecord);
-        const data = {
-          ...common,
-          channels: rows,
-          preset_name: state.activePreset?.name ?? null,
-          active_slot: slotId(state.activePreset?.slot),
-          mini_input: state.miniInput,
-          source: state.transport === "simulation" ? "simulation" : "device"
+        return {
+          ...meterData(state),
+          settings_version: revision("status", Object.fromEntries(
+            state.channels.map((c) => [
+              c.name,
+              Object.fromEntries(Object.values(channelProperties).map((key) => [key, c[key]]))
+            ])
+          ))
         };
-        if (op === "meters" && state.awaitingFreshMeters) throw failure("Waiting for current levels.", 503);
-        if (op !== "meters")
-          data.settings_version = revision(
-            "status",
-            Object.fromEntries(
-              state.channels.map((c) => [
-                c.name,
-                Object.fromEntries(Object.values(channelProperties).map((key) => [key, c[key]]))
-              ])
-            )
-          );
-        return data;
-      }
+      case "meters":
+        return availableMeters(state);
       case "links-json":
       case "mini-links-json":
       case "link-edit-capabilities": {
@@ -563,7 +626,7 @@ export function createHost(api = globalThis.dsp408, store = globalThis.localStor
       case "active-preset-slot": {
         const dir = state.sim ?? (await api.getPresets());
         const settings_version = presetRevision(dir);
-        const metadata = { ...common, settings_version, ...(state.sim ? { simulation_revision: dir.revision } : {}) };
+        const metadata = { ...common, settings_version, ...(state.sim ? { simulation_revision: state.simulationRevision } : {}) };
         if (op === "active-preset-slot") return { ...metadata, slot: slotId(dir.active.slot) };
         if (op === "preset-name-json") {
           if (q.value === "active") return { ...metadata, slot: "active", name: dir.active.name };
@@ -589,7 +652,7 @@ export function createHost(api = globalThis.dsp408, store = globalThis.localStor
     }
   }
 
-  async function write(op, body, state, profile, ensureCurrent) {
+  async function write(op, body, state, profile, ensureCurrent, api) {
     const { channel: id, value, arg1, arg2, arg3, arg4, arg5, arg6, settings_version: version } = body;
     const channel = state.channels.find((c) => c.name === id);
     const index = channel?.index;
@@ -746,7 +809,7 @@ export function createHost(api = globalThis.dsp408, store = globalThis.localStor
       }
       case "simulation-store":
       case "simulation-recall": {
-        if (!state.sim || String(state.sim.revision) !== String(body.revision)) throw stale();
+        if (!state.sim || String(state.simulationRevision) !== String(body.revision)) throw stale();
         const row = state.sim.slots.find((r) => slotId(r.slot) === body.slot);
         if (!row) throw failure("Invalid simulator preset.");
         const action =
@@ -762,7 +825,7 @@ export function createHost(api = globalThis.dsp408, store = globalThis.localStor
         if (next.revision !== state.sim.revision + 1 || next.active.slot !== row.slot)
           throw failure("Preset readback mismatch.", 502);
         reads.clear();
-        return { ok: true, simulation_revision: next.revision };
+        return { ok: true, simulation_revision: state.simulationRevision + 1 };
       }
       case "test-tone-source":
       case "test-tone-sine": {
@@ -804,20 +867,26 @@ export function createHost(api = globalThis.dsp408, store = globalThis.localStor
     }
   }
 
-  function request(op, { method = "GET", query = {}, body = {}, signal } = {}) {
+  function request(op, { method = "GET", query = {}, body = {}, signal, deviceId, identity } = {}) {
+    if (switching) return Promise.reject(stale());
     const ticket = epoch;
+    const requestedSelection = selection;
     const ensureCurrent = () => {
       signal?.throwIfAborted();
       if (ticket !== epoch) throw stale();
     };
     const run = async () => {
       ensureCurrent();
-      let state = await snapshot();
+      const current = await requestedSelection;
+      if (current && ((deviceId != null && deviceId !== current.device?.id) ||
+          (identity != null && identity !== current.identity))) throw stale();
+      const scopedApi = current ? api.forSelection(current.identity) : api;
+      let state = await snapshot(scopedApi, current);
       ensureCurrent();
       if (state.phase !== "connected") throw failure(state.message || "Connect a DSP first.", 503);
       const profile = describeDevice(state);
       if (method === "POST") {
-        const result = await write(op, body, state, profile, ensureCurrent);
+        const result = await write(op, body, state, profile, ensureCurrent, scopedApi);
         ensureCurrent();
         return result;
       }
@@ -833,29 +902,39 @@ export function createHost(api = globalThis.dsp408, store = globalThis.localStor
         (dynamics[op] ||
           ["crossovers-json", "matrix-json", "peq-json", "mini-links-json", "links-json", "link-edit-capabilities", "channel-status"].includes(op))
       ) {
-        state = await api.getMiniSettings();
+        state = await scopedApi.getMiniSettings();
         ensureCurrent();
       }
-      const result = await read(op, query, state, profile);
+      const result = await read(op, query, state, profile, scopedApi);
       ensureCurrent();
       return result;
     };
-    // Preserve the baseline belonging to each originating read. A reconnect
-    // immediately cancels pending work while native I/O releases its session.
-    const result = work.then(run).catch((error) => {
-      // Electron IPC retains the native error message across the preload bridge.
-      if (error?.message?.includes("The channel settings changed. Review the stored values before applying.") ||
-          error?.message?.includes("The active preset changed during the directory read.")) throw stale();
-      throw error;
-    });
+    // Preserve each read's baseline and keep it bound to the original native selection.
+    const result = work.then(run).catch(rethrow);
     work = result.catch(() => {});
     return result;
   }
+  async function describe() {
+    const current = await selection;
+    const state = await snapshot(current ? api.forSelection(current.identity) : api, current);
+    const profile = describeDevice(state);
+    if (!current) return { ...profile, target: selected };
+    const target = current.target;
+    return {
+      ...profile,
+      deviceId: current.device?.id,
+      identity: current.identity,
+      label: current.device?.label ?? profile.label,
+      target: target?.transport === "tcp" ? { transport: "tcp", address: target.host, port: target.port }
+        : target?.transport === "usb" ? { transport: "usb", id: target.devicePath } : target
+    };
+  }
   return {
-    describe: async () => ({ ...describeDevice(await snapshot()), target: selected }),
+    describe,
     listTargets,
     connect,
     disconnect,
-    request
+    request,
+    ...(multiDevice ? { listDevices: () => api.listDevices(), selectDevice, readDeviceMeters } : {})
   };
 }

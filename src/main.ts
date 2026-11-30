@@ -2,13 +2,13 @@ import { app, BrowserWindow, dialog, ipcMain, type IpcMainInvokeEvent } from 'el
 import { mkdirSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { MiniPresetSimulation, type MiniSimulationAction } from './mini-simulation.js';
-import type { MiniFirmware } from './types.js';
-import { DesktopController } from './controller.js';
+import type { MiniSimulationAction } from './mini-simulation.js';
+import { DesktopDevices } from './desktop-devices.js';
+import type { DesktopController } from './controller.js';
 import { exportFirCoefficients } from './fir-export.js';
 import { listUsbDevices } from './usb-transport.js';
 import type {
-  ChannelLinkEditPlan, ChannelLinkOperation, CompressorValues, ConnectionTarget, CrossoverPass, FirGeneratorValues, FirMode, GateValues, LimiterValues, PeqValues, ReviewedActivePreset, TestToneSource,
+  ChannelLinkEditPlan, ChannelLinkOperation, CompressorValues, CrossoverPass, DesktopTarget, FirGeneratorValues, FirMode, GateValues, LimiterValues, MiniFirmware, PeqValues, ReviewedActivePreset, TestToneSource,
 } from './types.js';
 
 const appData = app.getPath('appData');
@@ -18,7 +18,7 @@ if (app.getPath('userData') === join(appData, app.getName())) {
   app.setPath('userData', existingProfile);
 }
 
-const controller = new DesktopController();
+const devices = new DesktopDevices();
 const page = join(app.getAppPath(), 'console', 'index.html');
 const pageUrl = pathToFileURL(page);
 function isConsoleUrl(value: string | undefined): boolean {
@@ -39,51 +39,67 @@ function requireAppWindow(event: IpcMainInvokeEvent): BrowserWindow {
   return window;
 }
 
-function registerHandlers(): void {
-  const simulations = new Map<MiniFirmware, MiniPresetSimulation>();
-  ipcMain.handle('dsp:mini-simulation', (event, firmware: MiniFirmware, request: MiniSimulationAction) => {
+function handleController<Args extends unknown[], Result>(
+  channel: string, operation: (controller: DesktopController, ...args: Args) => Result,
+): void {
+  ipcMain.handle(channel, (event, identity: string, ...args: Args) => {
     requireAppWindow(event);
-    const simulation = simulations.get(firmware) ?? new MiniPresetSimulation(firmware);
-    simulations.set(firmware, simulation);
-    return simulation.apply(request);
+    return operation(devices.controller(identity), ...args);
   });
-  ipcMain.handle('dsp:snapshot', event => {
+}
+
+function registerHandlers(): void {
+  ipcMain.handle('dsp:selection', event => {
     requireAppWindow(event);
-    return controller.getSnapshot();
+    return devices.selection();
+  });
+  ipcMain.handle('dsp:devices', event => {
+    requireAppWindow(event);
+    return devices.list();
+  });
+  ipcMain.handle('dsp:device-snapshot', (event, id: string) => {
+    requireAppWindow(event);
+    return devices.deviceSnapshot(id);
+  });
+  ipcMain.handle('dsp:mini-simulation', (event, identity: string, firmware: MiniFirmware, request: MiniSimulationAction) => {
+    requireAppWindow(event);
+    return devices.simulate(identity, firmware, request);
+  });
+  ipcMain.handle('dsp:snapshot', (event, identity: string) => {
+    requireAppWindow(event);
+    return devices.selectedSnapshot(identity);
   });
   ipcMain.handle('dsp:usb-devices', event => {
     requireAppWindow(event);
     return listUsbDevices();
   });
-  ipcMain.handle('dsp:connect', (event, target: ConnectionTarget, savedLinkPlans?: readonly ChannelLinkEditPlan[]) => {
+  ipcMain.handle('dsp:connect', (event, target: DesktopTarget, plans: readonly ChannelLinkEditPlan[], identity: string) => {
     requireAppWindow(event);
-    return controller.connect(target, savedLinkPlans);
+    return devices.connect(target, plans, identity);
   });
-  ipcMain.handle('dsp:disconnect', event => {
+  ipcMain.handle('dsp:select-device', (event, id: string, identity: string) => {
     requireAppWindow(event);
-    return controller.disconnect();
+    return devices.select(id, identity);
   });
-  ipcMain.handle('dsp:channel-name', (event, index: number, name: string, revision: string) => {
+  ipcMain.handle('dsp:disconnect', (event, identity: string) => {
     requireAppWindow(event);
-    return controller.setChannelName(index, name, revision);
+    return devices.disconnect(identity);
   });
-  ipcMain.handle('dsp:fir-mode', (event, index: number, mode: FirMode, expectedMode: FirMode) => {
-    requireAppWindow(event);
-    return controller.setFirMode(index, mode, expectedMode);
-  });
-  ipcMain.handle('dsp:fir-generators', event => {
-    requireAppWindow(event);
-    return controller.getFirGenerators();
-  });
-  ipcMain.handle('dsp:fir-generator', (event, index: number, values: FirGeneratorValues, revision: string) => {
-    requireAppWindow(event);
-    return controller.setFirGenerator(index, values, revision);
-  });
-  ipcMain.handle('dsp:fir-export', (event, index: number, language: 'en' | 'de') => {
+  handleController('dsp:channel-name', (controller, index: number, name: string, revision: string) =>
+    controller.setChannelName(index, name, revision));
+  handleController('dsp:fir-mode', (controller, index: number, mode: FirMode, expectedMode: FirMode) =>
+    controller.setFirMode(index, mode, expectedMode));
+  handleController('dsp:fir-generators', (controller) =>
+    controller.getFirGenerators());
+  handleController('dsp:fir-generator', (controller, index: number, values: FirGeneratorValues, revision: string) =>
+    controller.setFirGenerator(index, values, revision));
+  ipcMain.handle('dsp:fir-export', (event, identity: string, index: number, language: 'en' | 'de') => {
     const parent = requireAppWindow(event);
+    const controller = devices.controller(identity);
     if (language !== 'en' && language !== 'de') throw new Error('Invalid export language.');
     return exportFirCoefficients(() => controller.readFirCoefficients(index), async () => {
       requireAppWindow(event);
+      devices.controller(identity);
       const channel = controller.getSnapshot().channels[index].name;
       const german = language === 'de';
       const selection = await dialog.showSaveDialog(parent, {
@@ -95,109 +111,60 @@ function registerHandlers(): void {
       });
       if (selection.canceled) return undefined;
       requireAppWindow(event);
+      devices.controller(identity);
       return selection.filePath;
     });
   });
-  ipcMain.handle('dsp:gain', (event, index: number, value: number, baseline?: number) => {
-    requireAppWindow(event);
-    return controller.setGain(index, value, baseline);
-  });
-  ipcMain.handle('dsp:mute', (event, index: number, value: boolean, baseline?: boolean) => {
-    requireAppWindow(event);
-    return controller.setMute(index, value, baseline);
-  });
-  ipcMain.handle('dsp:delay', (event, index: number, value: number, baseline?: number) => {
-    requireAppWindow(event);
-    return controller.setDelay(index, value, baseline);
-  });
-  ipcMain.handle('dsp:polarity', (event, index: number, value: boolean, baseline?: boolean) => {
-    requireAppWindow(event);
-    return controller.setPolarity(index, value, baseline);
-  });
-  ipcMain.handle('dsp:presets', event => {
-    requireAppWindow(event);
-    return controller.getPresets();
-  });
-  ipcMain.handle('dsp:preset-recall', (event, slot: number, revision: string, active?: ReviewedActivePreset) => {
-    requireAppWindow(event);
-    return controller.recallPreset(slot, revision, active);
-  });
-  ipcMain.handle('dsp:preset-store', (event, slot: number, name: string, revision: string, overwrite: boolean, active?: ReviewedActivePreset) => {
-    requireAppWindow(event);
-    return controller.storePreset(slot, name, revision, overwrite, active);
-  });
-  ipcMain.handle('dsp:mini-settings', event => {
-    requireAppWindow(event);
-    return controller.getMiniSettings();
-  });
-  ipcMain.handle('dsp:test-tone', event => {
-    requireAppWindow(event);
-    return controller.getTestTone();
-  });
-  ipcMain.handle('dsp:test-tone-source', (event, source: TestToneSource, baseline?: readonly number[]) => {
-    requireAppWindow(event);
-    return controller.setTestToneSource(source, baseline);
-  });
-  ipcMain.handle('dsp:test-tone-sine', (event, selector: number, baseline?: readonly number[]) => {
-    requireAppWindow(event);
-    return controller.setTestToneSine(selector, baseline);
-  });
-  ipcMain.handle('dsp:limiters', event => {
-    requireAppWindow(event);
-    return controller.getLimiters();
-  });
-  ipcMain.handle('dsp:limiter-write', (event, index: number, values: LimiterValues, revision: string) => {
-    requireAppWindow(event);
-    return controller.setLimiter(index, values, revision);
-  });
-  ipcMain.handle('dsp:gates', event => {
-    requireAppWindow(event);
-    return controller.getGates();
-  });
-  ipcMain.handle('dsp:gate', (event, index: number, values: GateValues, revision: string) => {
-    requireAppWindow(event);
-    return controller.setGate(index, values, revision);
-  });
-  ipcMain.handle('dsp:compressors', event => {
-    requireAppWindow(event);
-    return controller.getCompressors();
-  });
-  ipcMain.handle('dsp:compressor', (event, index: number, values: CompressorValues, revision: string) => {
-    requireAppWindow(event);
-    return controller.setCompressor(index, values, revision);
-  });
-  ipcMain.handle('dsp:matrix-read', event => {
-    requireAppWindow(event);
-    return controller.getMatrix();
-  });
-  ipcMain.handle('dsp:matrix-route', (event, index: number, mask: number, revision: string) => {
-    requireAppWindow(event);
-    return controller.setRoute(index, mask, revision);
-  });
-  ipcMain.handle('dsp:matrix-gain', (event, index: number, input: number, db: number, revision: string) => {
-    requireAppWindow(event);
-    return controller.setMatrixGain(index, input, db, revision);
-  });
-  ipcMain.handle('dsp:peq-read', (event, index: number) => {
-    requireAppWindow(event);
-    return controller.getPeq(index);
-  });
-  ipcMain.handle('dsp:peq-write', (event, index: number, band: number, values: PeqValues, revision: string) => {
-    requireAppWindow(event);
-    return controller.setPeq(index, band, values, revision);
-  });
-  ipcMain.handle('dsp:link-plan', (event, operation: ChannelLinkOperation, channels: readonly number[]) => {
-    requireAppWindow(event);
-    return controller.planChannelLinkEdit(operation, channels);
-  });
-  ipcMain.handle('dsp:link-apply', (event, plan: ChannelLinkEditPlan, resume: boolean) => {
-    requireAppWindow(event);
-    return controller.applyChannelLinkEdit(plan, resume);
-  });
-  ipcMain.handle('dsp:crossover', (event, index: number, pass: CrossoverPass, frequencyHz: number, mode: string, revision: string) => {
-    requireAppWindow(event);
-    return controller.setCrossover(index, pass, frequencyHz, mode, revision);
-  });
+  handleController('dsp:gain', (controller, index: number, value: number, baseline?: number) =>
+    controller.setGain(index, value, baseline));
+  handleController('dsp:mute', (controller, index: number, value: boolean, baseline?: boolean) =>
+    controller.setMute(index, value, baseline));
+  handleController('dsp:delay', (controller, index: number, value: number, baseline?: number) =>
+    controller.setDelay(index, value, baseline));
+  handleController('dsp:polarity', (controller, index: number, value: boolean, baseline?: boolean) =>
+    controller.setPolarity(index, value, baseline));
+  handleController('dsp:presets', (controller) =>
+    controller.getPresets());
+  handleController('dsp:preset-recall', (controller, slot: number, revision: string, active?: ReviewedActivePreset) =>
+    controller.recallPreset(slot, revision, active));
+  handleController('dsp:preset-store', (controller, slot: number, name: string, revision: string, overwrite: boolean, active?: ReviewedActivePreset) =>
+    controller.storePreset(slot, name, revision, overwrite, active));
+  handleController('dsp:mini-settings', (controller) =>
+    controller.getMiniSettings());
+  handleController('dsp:test-tone', (controller) =>
+    controller.getTestTone());
+  handleController('dsp:test-tone-source', (controller, source: TestToneSource, baseline?: readonly number[]) =>
+    controller.setTestToneSource(source, baseline));
+  handleController('dsp:test-tone-sine', (controller, selector: number, baseline?: readonly number[]) =>
+    controller.setTestToneSine(selector, baseline));
+  handleController('dsp:limiters', (controller) =>
+    controller.getLimiters());
+  handleController('dsp:limiter-write', (controller, index: number, values: LimiterValues, revision: string) =>
+    controller.setLimiter(index, values, revision));
+  handleController('dsp:gates', (controller) =>
+    controller.getGates());
+  handleController('dsp:gate', (controller, index: number, values: GateValues, revision: string) =>
+    controller.setGate(index, values, revision));
+  handleController('dsp:compressors', (controller) =>
+    controller.getCompressors());
+  handleController('dsp:compressor', (controller, index: number, values: CompressorValues, revision: string) =>
+    controller.setCompressor(index, values, revision));
+  handleController('dsp:matrix-read', (controller) =>
+    controller.getMatrix());
+  handleController('dsp:matrix-route', (controller, index: number, mask: number, revision: string) =>
+    controller.setRoute(index, mask, revision));
+  handleController('dsp:matrix-gain', (controller, index: number, input: number, db: number, revision: string) =>
+    controller.setMatrixGain(index, input, db, revision));
+  handleController('dsp:peq-read', (controller, index: number) =>
+    controller.getPeq(index));
+  handleController('dsp:peq-write', (controller, index: number, band: number, values: PeqValues, revision: string) =>
+    controller.setPeq(index, band, values, revision));
+  handleController('dsp:link-plan', (controller, operation: ChannelLinkOperation, channels: readonly number[]) =>
+    controller.planChannelLinkEdit(operation, channels));
+  handleController('dsp:link-apply', (controller, plan: ChannelLinkEditPlan, resume: boolean) =>
+    controller.applyChannelLinkEdit(plan, resume));
+  handleController('dsp:crossover', (controller, index: number, pass: CrossoverPass, frequencyHz: number, mode: string, revision: string) =>
+    controller.setCrossover(index, pass, frequencyHz, mode, revision));
 }
 
 async function openWindow(): Promise<void> {
@@ -238,11 +205,13 @@ async function openWindow(): Promise<void> {
     if (!isConsoleUrl(event.url)) event.preventDefault();
   });
   created.webContents.session.setPermissionRequestHandler((_page, _permission, callback) => callback(false));
-  created.webContents.on('render-process-gone', () => controller.disconnect());
+  created.webContents.on('render-process-gone', () => {
+    if (window === created) devices.disconnectAll();
+  });
   created.on('closed', () => {
     if (window === created) {
       window = null;
-      controller.disconnect();
+      devices.disconnectAll();
     }
   });
   created.once('ready-to-show', () => created.show());
@@ -264,7 +233,7 @@ void app.whenReady().then(() => {
   });
 });
 
-app.on('before-quit', () => controller.disconnect());
+app.on('before-quit', () => devices.disconnectAll());
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });

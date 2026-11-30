@@ -37,12 +37,12 @@ async function exercise(win) {
     await waitFor(
       () => document.querySelector("#host-connect") && !document.querySelector("#host-connection form").hidden
     );
-    await choose("#host-connection form select:first-of-type", "simulation");
+    await choose('#host-connection form select:has(option[value="simulation"])', "simulation");
     await waitFor(
       (model) => [...document.querySelectorAll("#host-connection select option")].some((o) => o.value === model),
       firmware
     );
-    await choose("#host-connection form label:nth-of-type(4) select", firmware);
+    await choose(`#host-connection form select:has(option[value="${firmware}"])`, firmware);
     await click("#host-connect");
     await waitFor(
       () => document.querySelectorAll(".channel-led").length === 8 && !document.querySelector("#open-presets").disabled
@@ -68,7 +68,11 @@ async function exercise(win) {
     await choose("#mini-preset-slot", "U02");
     await click("#presets-panel form button[type=button]");
     await waitFor((name) => document.querySelector("#mini-preset-name").value === name, name);
-    const actual = await evaluate((model) => window.dsp408.miniSimulation(model, { action: "read" }), firmware);
+    const actual = await evaluate(async (model) => {
+      const bridge = window.dsp408;
+      const { identity } = await bridge.getSelection();
+      return bridge.forSelection(identity).miniSimulation(model, { action: "read" });
+    }, firmware);
     assert.equal(actual.active.name, name);
     assert.equal(actual.active.slot, 2);
     await click("#host-disconnect");

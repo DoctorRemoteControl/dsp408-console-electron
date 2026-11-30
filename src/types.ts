@@ -32,6 +32,26 @@ export interface UsbTarget {
 
 export type ConnectionTarget = TcpTarget | UsbTarget;
 export type TransportKind = 'tcp' | 'usb';
+export type DesktopTarget = (ConnectionTarget | { transport: 'simulation'; id: string }) & { label?: string };
+
+export interface DeviceSummary {
+  id: string;
+  label: string;
+  transport: TransportKind | 'simulation';
+  connected: boolean;
+  firmware: Firmware | null;
+}
+
+export interface DeviceSelection {
+  identity: string;
+  device: DeviceSummary | null;
+  target: DesktopTarget | null;
+  simulationRevisionOffset: number;
+}
+
+export type DeviceSnapshot =
+  | { snapshot: Snapshot }
+  | { simulation: ReturnType<MiniPresetSimulation['read']> };
 
 export interface UsbDevice {
   path: string;
@@ -294,12 +314,9 @@ export interface Snapshot {
   linkRecoveryAvailable?: boolean;
 }
 
-export interface DesktopApi {
+export interface DesktopDeviceApi {
   miniSimulation(firmware: MiniFirmware, request: MiniSimulationAction): Promise<ReturnType<MiniPresetSimulation['read']>>;
   getSnapshot(): Promise<Snapshot>;
-  listUsbDevices(): Promise<readonly UsbDevice[]>;
-  connect(target: ConnectionTarget, savedLinkPlans?: readonly ChannelLinkEditPlan[]): Promise<Snapshot>;
-  disconnect(): Promise<Snapshot>;
   setChannelName(index: number, name: string, expectedRevision: string): Promise<ChannelNameEditResult>;
   setFirMode(index: number, mode: FirMode, expectedMode: FirMode): Promise<FirModeEditResult>;
   getFirGenerators(): Promise<(FirGeneratorState | null)[]>;
@@ -330,4 +347,15 @@ export interface DesktopApi {
   planChannelLinkEdit(operation: ChannelLinkOperation, channels: readonly number[]): Promise<ChannelLinkEditPlan>;
   applyChannelLinkEdit(plan: ChannelLinkEditPlan, resume: boolean): Promise<Snapshot>;
   setCrossover(channel: number, pass: CrossoverPass, frequencyHz: number, mode: string, revision: string): Promise<CrossoverEditResult>;
+}
+
+export interface DesktopApi {
+  getSelection(): Promise<DeviceSelection>;
+  listDevices(): Promise<DeviceSummary[]>;
+  getDeviceSnapshot(id: string): Promise<DeviceSnapshot>;
+  listUsbDevices(): Promise<readonly UsbDevice[]>;
+  connectDevice(target: DesktopTarget, savedLinkPlans: readonly ChannelLinkEditPlan[], identity: string): Promise<DeviceSelection>;
+  selectDevice(id: string, identity: string): Promise<DeviceSelection>;
+  disconnectDevice(identity: string): Promise<DeviceSelection>;
+  forSelection(identity: string): DesktopDeviceApi;
 }
