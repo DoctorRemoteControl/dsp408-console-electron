@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createHost } from "../console/console-adapter.js";
+import { createFaderRuntime } from "../console/fader-runtime.js";
 import { DesktopController } from "../dist/src/controller.js";
 import { MiniPresetSimulation } from "../dist/src/mini-simulation.js";
 import { usbProcessingPeer } from "../dist/test/usb-processing-fixture.js";
@@ -316,6 +317,38 @@ for (const firmware of ["FIR408 V0113P", "DSP408 V0104"]) {
     }
   });
 }
+
+test("Fader gain and threshold reach the verified FIR408 USB write path", async () => {
+  const peer = usbProcessingPeer("FIR408 V0113P");
+  peer.image.writeUInt16LE(280, peer.links[11] - 6);
+  const controller = new DesktopController(async () => peer.open());
+  const host = createHost(controller, storage(), storage());
+  try {
+    await host.connect({ transport: "usb", id: "/dev/hidraw9" });
+    const description = await host.describe();
+    const device = {
+      host: description, firmware: description.firmware,
+      inputIds: description.inputs, outputIds: description.outputs,
+      channels: new Map(), canRead: op => description.reads.includes(op),
+      writableStatus: () => true, queueTask: callback => callback(), operationUrl: op => op,
+      request: (op, options) => host.request(op, { ...options, body: Object.fromEntries(options.body) }),
+    };
+    const runtime = createFaderRuntime(device, {
+      settingSupported: (operation, channel) => description.writeChannels[`--set-${operation}`]?.includes(channel),
+      readStructured: op => host.request(op), isCurrent: () => true,
+    });
+    const bindings = ["gain", "limiter-threshold"].map(parameter => ({
+      channel: "Out8", source: "trim", deviceId: "@selected", parameter,
+    }));
+    await runtime.capture(bindings);
+    assert.ok(!peer.requests.some(packet => [0x34, 0x3f].includes(packet[3])));
+    const result = await runtime.apply(bindings.map(binding => ({ ...binding, offset: -2 })));
+    assert.equal(result.error, undefined);
+    assert.deepEqual(result.entries.map(({ state, current }) => [state, current]), [["confirmed", -2], ["confirmed", -2]]);
+  } finally {
+    await host.disconnect();
+  }
+});
 
 test("USB crossover keeps a pass with unknown Q read-only while the other pass accepts a checked edit", async () => {
   const peer = usbProcessingPeer("FIR408 V0113P");
