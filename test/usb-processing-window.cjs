@@ -43,8 +43,10 @@ async function exercise() {
     async function editDynamics(shortcut, op, label, value) {
       await tools.getByRole("button", { name: shortcut, exact: true }).click();
       const form = page.locator('form[data-op="' + op + '"]');
-      await form.getByLabel(label, { exact: true }).fill(value);
-      await form.getByRole("button", { name: "Apply", exact: true }).click();
+      const field = form.getByLabel(label, { exact: true });
+      await field.fill(value);
+      if (op === "limiter") await form.getByRole("button", { name: "Apply", exact: true }).click();
+      else await field.press("Enter");
       await form.getByText("Change confirmed", { exact: true }).waitFor();
     }
     for (const [i, name] of ["FIR408 V0113P", "DSP408 V0104"].entries()) {
@@ -59,7 +61,6 @@ async function exercise() {
         assert.deepEqual(await slider.evaluate(field => [field.min, field.max, field.step]), ["0", "400", "1"]);
         await slider.fill("71");
         assert.equal(await slider.getAttribute("aria-valuetext"), "-24.5 dB");
-        await input.getByRole("button", { name: "Apply gain to InA" }).click();
         await input.getByText(/Gain confirmed/).waitFor();
         assert.equal(await slider.inputValue(), "71");
         assert.match(await input.locator(".gain-now").textContent(), /[−-]24\.5/);
@@ -105,8 +106,9 @@ async function exercise() {
       assert.equal(await page.locator("button[data-channel-tab][aria-current=page]").getAttribute("data-channel-tab"), "Out8");
       const eq = page.locator(".eq-editor");
       await eq.getByRole("group", { name: "EQ bands" }).getByRole("button", { name: "Band 9", exact: true }).click();
-      await eq.getByLabel("Gain (dB)", { exact: true }).fill("2");
-      await eq.getByRole("button", { name: "Apply", exact: true }).click();
+      const bandGain = eq.getByLabel("Gain (dB)", { exact: true });
+      await bandGain.fill("2");
+      await bandGain.press("Enter");
       await eq.getByText("Change confirmed", { exact: true }).waitFor();
       if (i === 0) await selectInD();
       await editDynamics("Compressor", i === 0 ? "input-compressor" : "output-compressor", "Threshold (dB)", "-6");
