@@ -271,9 +271,10 @@ blocks, bypass bits and the channel link bank.
 The console shows the original editor's 101 Q labels. For example, selector 38
 displays as 3.6. Entering that value on another band selects the same position.
 
-The **Routing matrix** view reads the physical output rows on demand.
-Each row shows the input assignments and their crosspoint gains. To edit over Ethernet, choose the inputs that feed an
-output or adjust one crosspoint gain between −60 and 0 dB. Matrix gain entries
+Open **Overview → Matrix** to read the physical output rows. On a writable
+Ethernet connection, click **On** or **Off** to toggle one input for that output.
+The other input assignments keep their current state. Edit the gain in the same
+cell (−60 to 0 dB), including when the route is off. Matrix gain entries
 follow the editor steps toward zero. For example, entering −20.9 dB gives
 −20.5 dB. A write first checks the current row against
 the editor, then verifies the DSP acknowledgment and reads back the whole
