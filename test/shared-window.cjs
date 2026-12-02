@@ -19,7 +19,7 @@ async function checkLinkRecovery(page) {
   const peer = await interruptedCompactLinkDsp();
   const writes = () => peer.requests.filter(packet => packet[3] === 0x3b).map(packet => [...packet.subarray(4)]);
   try {
-    await page.locator("#host-connection summary").click();
+    await page.locator("#active-device-trigger").click();
     await page.locator("#host-disconnect").click();
     await connectTcp(page, peer.target.port);
     await page.locator("#nav-outputs").click();
@@ -135,7 +135,7 @@ async function exercise() {
     await page.waitForFunction(
       () => document.documentElement.lang === "de" && document.querySelectorAll(".channel-led").length === 12
     );
-    await page.locator("#host-connection summary").click();
+    await page.locator("#active-device-trigger").click();
     await page.locator("#host-disconnect").click();
     await page.locator("#host-connect").waitFor();
     const picker = form.locator("select").first();
@@ -143,7 +143,7 @@ async function exercise() {
     await form.locator("select").last().selectOption("4x4MINIPRO V010");
     await page.locator("#host-connect").click();
     await page.waitForFunction(() => document.querySelectorAll(".channel-led").length === 8);
-    assert.match(await page.locator("#host-connection summary").textContent(), /4x4MINIPRO/);
+    assert.match(await page.locator("#active-device-trigger").textContent(), /4x4MINIPRO/);
     await page.locator("#ui-language").selectOption("en");
     await page.waitForFunction(
       () => document.documentElement.lang === "en" && document.querySelectorAll(".channel-led").length === 8

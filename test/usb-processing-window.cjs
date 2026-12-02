@@ -119,7 +119,7 @@ async function exercise() {
         i === 0 ? "3f0b0f00090063000300b400" : "3f0b090063000300b400", "330b088c00aa00150000",
         i === 0 ? "30030f00090063000400a800aa00a609" : "300b0f00090063000400a800", "3e03640009000900b400"
       ]);
-      await page.locator("#host-connection summary").click();
+      await page.locator("#active-device-trigger").click();
       await page.locator("#host-disconnect").click();
     }
     assert.deepEqual(errors, []);

@@ -115,10 +115,9 @@ The Mini and Mini Pro firmware IDs `4x4MINI V010` and `4x4MINIPRO V010`
 open a USB view with four inputs and four outputs on Linux and Windows x64.
 The view shows the shared input signal and CLIP statuses independently and
 each output's combined compressor/limiter indicator. The output indicators
-use the ratio bytes captured at connection time. The USB connection reads all ten configuration blocks. Open **Channel** and select a
-channel to inspect its name, gain, mute, polarity, link group, input gate or
+use the ratio bytes captured at connection time. The USB connection reads all ten configuration blocks. Select a channel under **Inputs** or **Outputs** to inspect its name, gain, mute, polarity, link group, input gate or
 output delay and compressor.
-The **Common → Matrix** and the output **Crossovers** views show the 4×4 on/off matrix and output filters.
+The **Overview → Matrix** and the output **Crossovers** views show the 4×4 on/off matrix and output filters.
 The output EQ has seven bands with individual and global bypass. **Test tone**
 reads the saved input source and sine selector. **Presets** shows the active slot
 and live configuration name separately
@@ -132,7 +131,7 @@ Select an occupied slot to load it, or select any user slot to save. For an occu
 confirm the displayed slot and previous name. The original editors use the Windows
 ANSI code page. The simulation uses Windows-1252 and accepts 0–14 printable
 bytes, including accented letters and the euro sign. Short names are padded with spaces.
-Mute **Out1** in **Common → Gain**, save to U02, load F00, then load U02 to compare the
+Mute **Out1** in **Overview → Gain**, save to U02, load F00, then load U02 to compare the
 readback. Each simulator instance keeps its own presets until the app closes.
 
 The embedded working image and three preset images come from offline runs of
@@ -324,7 +323,7 @@ if either response fails. Startup and USB retain their normal meter deadline.
 ## Gain, crossovers, EQ and dynamics over direct USB
 
 Select **USB** in **Device connection** and connect. On FIR408 V0113P, open the
-channel strip in **Common → Gain**, set **Target gain** and select **Apply**. The
+channel strip in **Overview → Gain**, adjust **Target gain** and release the slider. The
 four inputs and eight outputs each have their own gain control when independent.
 The strip shows the confirmed gain from the DSP. A read-only strip displays
 a read-only message in its expanded controls.
