@@ -10,10 +10,12 @@ if (process.versions.electron) {
   const devices = ["FIR408 V0113P", "DSP408 V0104"].map((name, i) => ({
     name, path: "/dev/hidraw" + (8 + i), accessible: true, peer: usbProcessingPeer(name)
   }));
+  devices[0].peer.image.writeUInt16LE(220, devices[0].peer.links[1] - 6); // InB starts at -6 dB.
   hid.listUsbDevices = async () => devices.map(({ name, path, accessible }) => ({ name, path, accessible }));
   hid.UsbTransport.connect = async path => devices.find(device => device.path === path).peer.open();
   global.getFixtureWrites = name => devices.find(device => device.name === name).peer.requests
     .filter(packet => [0x30, 0x31, 0x32, 0x33, 0x34, 0x3e, 0x3f, 0x4c].includes(packet[3])).map(packet => packet.subarray(3).toString("hex"));
+  global.getInputGains = () => devices[0].peer.links.slice(0, 2).map(address => devices[0].peer.image.readUInt16LE(address - 6));
   app.setAppPath(root);
   require("../dist/src/main.js");
 } else {
@@ -64,6 +66,38 @@ async function exercise() {
         await input.getByText(/Gain confirmed/).waitFor();
         assert.equal(await slider.inputValue(), "71");
         assert.match(await input.locator(".gain-now").textContent(), /[−-]24\.5/);
+        await page.locator("#nav-surfaces").click();
+        await page.getByRole("button", { name: "New surface" }).click();
+        const editor = page.getByRole("dialog", { name: "UI editor" });
+        await editor.getByRole("button", { name: "Add fader", exact: true }).click();
+        await editor.getByLabel("Element label").fill("Stereo trim");
+        const targets = editor.locator(".surface-targets");
+        for (const id of ["InA", "InB"]) {
+          await targets.getByLabel("Target channel").selectOption(id);
+          await targets.getByLabel("Target function").selectOption("Channel");
+          await targets.getByLabel("Target parameter").selectOption("gain");
+          await targets.getByRole("button", { name: "Add DSP target" }).click();
+        }
+        await editor.getByRole("button", { name: "Save surface" }).click();
+        await editor.getByRole("button", { name: "Close UI editor" }).click();
+        const shortcut = page.locator("#sidebar-shortcuts").getByRole("button", { name: "Untitled surface", exact: true });
+        const surface = page.getByRole("dialog", { name: "Untitled surface", exact: true });
+        const trim = surface.getByRole("slider", { name: "Stereo trim" });
+        await shortcut.click();
+        await surface.getByRole("button", { name: "Enable live", exact: true }).click();
+        await trim.fill("-2");
+        await surface.getByText("Surface changes verified", { exact: true }).waitFor();
+        assert.deepEqual(await app.evaluate(() => global.getInputGains()), [67, 200]); // -26.5 and -8 dB
+
+        await surface.getByRole("button", { name: "Close control window" }).click();
+        await shortcut.click();
+        await page.waitForFunction(() => document.querySelector('dialog[open] [aria-label="Stereo trim"]')?.value === "-2");
+        assert.ok(await trim.isDisabled());
+        await surface.getByRole("button", { name: "Enable live", exact: true }).click();
+        await trim.fill("-3");
+        await surface.getByText("Surface changes verified", { exact: true }).waitFor();
+        assert.deepEqual(await app.evaluate(() => global.getInputGains()), [65, 190]); // -27.5 and -9 dB
+        await surface.getByRole("button", { name: "Close control window" }).click();
       } else {
         await input.getByText("Gain is read-only on this channel").waitFor();
         assert.equal(await input.locator(".gain-form").isVisible(), false);
@@ -115,7 +149,7 @@ async function exercise() {
       if (i !== 0) await selectInD();
       await editDynamics("Gate", "gate", "Attack (ms)", "101");
       assert.deepEqual(await app.evaluate((_electron, id) => global.getFixtureWrites(id), name), [
-        ...(i === 0 ? ["34004700", "320b2c01140c", "310baa00091d", "4c0b01", "4c0b00"] : []),
+        ...(i === 0 ? ["34004700", "34004300", "3401c800", "34004100", "3401be00", "320b2c01140c", "310baa00091d", "4c0b01", "4c0b00"] : []),
         i === 0 ? "3f0b0f00090063000300b400" : "3f0b090063000300b400", "330b088c00aa00150000",
         i === 0 ? "30030f00090063000400a800aa00a609" : "300b0f00090063000400a800", "3e03640009000900b400"
       ]);
