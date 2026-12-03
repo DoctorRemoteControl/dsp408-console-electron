@@ -66,6 +66,21 @@ async function exercise() {
         await input.getByText(/Gain confirmed/).waitFor();
         assert.equal(await slider.inputValue(), "71");
         assert.match(await input.locator(".gain-now").textContent(), /[−-]24\.5/);
+        await page.locator("#nav-inputs").click();
+        await page.locator("button[data-channel-tab=InA]").click();
+        const channelGain = page.locator('.channel-strip [data-setting="gain"]');
+        const value = channelGain.getByRole("spinbutton");
+        await channelGain.getByRole("button", { name: "0 dB", exact: true }).click();
+        await channelGain.getByText("Change confirmed", { exact: true }).waitFor();
+        assert.equal(await value.inputValue(), "0");
+        await channelGain.getByRole("button", { name: /Decrease/ }).click();
+        await channelGain.getByText("Change confirmed", { exact: true }).waitFor();
+        assert.equal(await value.inputValue(), "-0.1");
+        await channelGain.getByRole("button", { name: /Increase/ }).click();
+        await channelGain.getByText("Change confirmed", { exact: true }).waitFor();
+        await value.fill("-24.5");
+        await value.press("Enter");
+        await channelGain.getByText("Change confirmed", { exact: true }).waitFor();
         await page.locator("#nav-surfaces").click();
         await page.getByRole("button", { name: "New surface" }).click();
         const editor = page.getByRole("dialog", { name: "UI editor" });
@@ -84,7 +99,6 @@ async function exercise() {
         const surface = page.getByRole("dialog", { name: "Untitled surface", exact: true });
         const trim = surface.getByRole("slider", { name: "Stereo trim" });
         await shortcut.click();
-        await surface.getByRole("button", { name: "Enable live", exact: true }).click();
         await trim.fill("-2");
         await surface.getByText("Surface changes verified", { exact: true }).waitFor();
         assert.deepEqual(await app.evaluate(() => global.getInputGains()), [67, 200]); // -26.5 and -8 dB
@@ -92,8 +106,7 @@ async function exercise() {
         await surface.getByRole("button", { name: "Close control window" }).click();
         await shortcut.click();
         await page.waitForFunction(() => document.querySelector('dialog[open] [aria-label="Stereo trim"]')?.value === "-2");
-        assert.ok(await trim.isDisabled());
-        await surface.getByRole("button", { name: "Enable live", exact: true }).click();
+        assert.ok(await trim.isEnabled());
         await trim.fill("-3");
         await surface.getByText("Surface changes verified", { exact: true }).waitFor();
         assert.deepEqual(await app.evaluate(() => global.getInputGains()), [65, 190]); // -27.5 and -9 dB
@@ -149,7 +162,7 @@ async function exercise() {
       if (i !== 0) await selectInD();
       await editDynamics("Gate", "gate", "Attack (ms)", "101");
       assert.deepEqual(await app.evaluate((_electron, id) => global.getFixtureWrites(id), name), [
-        ...(i === 0 ? ["34004700", "34004300", "3401c800", "34004100", "3401be00", "320b2c01140c", "310baa00091d", "4c0b01", "4c0b00"] : []),
+        ...(i === 0 ? ["34004700", "34001801", "34001701", "34001801", "34004700", "34004300", "3401c800", "34004100", "3401be00", "320b2c01140c", "310baa00091d", "4c0b01", "4c0b00"] : []),
         i === 0 ? "3f0b0f00090063000300b400" : "3f0b090063000300b400", "330b088c00aa00150000",
         i === 0 ? "30030f00090063000400a800aa00a609" : "300b0f00090063000400a800", "3e03640009000900b400"
       ]);
