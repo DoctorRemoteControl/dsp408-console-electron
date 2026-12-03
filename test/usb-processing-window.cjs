@@ -70,6 +70,7 @@ async function exercise() {
         await page.locator("button[data-channel-tab=InA]").click();
         const channelGain = page.locator('.channel-strip [data-setting="gain"]');
         const value = channelGain.getByRole("spinbutton");
+        await value.fill("-5.3");
         await channelGain.getByRole("button", { name: "0 dB", exact: true }).click();
         await channelGain.getByText("Change confirmed", { exact: true }).waitFor();
         assert.equal(await value.inputValue(), "0");
