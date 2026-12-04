@@ -53,6 +53,51 @@ test("FIR408 over native TCP preserves Out8 gain, readback, preset and stale ses
   }
 });
 
+test("FIR backup reads the complete Out8 window and the live filename without a write", async () => {
+  const { encodeFrame } = await import("../dist/src/protocol.js");
+  let name = Buffer.from("Spectrum");
+  let empty = false;
+  const coefficients = Array.from({ length: 512 }, (_, index) => index / 512);
+  const dsp = await simulatedDsp("FIR408 V0113P", "normal", (request, reply) => {
+    if (request[3] === 0x27 && (request[4] === 30 || request[4] === 31)) {
+      const payload = Buffer.from(reply.subarray(2, -3));
+      if (request[4] === 30) name.copy(payload, 5 + 48, 0, 2);
+      else name.copy(payload, 5, 2);
+      return encodeFrame(payload);
+    }
+    if (request[3] !== 0x56) return reply;
+    const window = request.readUInt16LE(5);
+    const payload = Buffer.alloc(59, 0xff);
+    payload.set([1, 0, 56, 0x56, 0, window >>> 8, window & 0xff]);
+    for (let slot = 0; !empty && slot < 13; slot++) {
+      const tap = window * 13 + slot - 15360;
+      if (tap >= 0 && tap < coefficients.length) payload.writeFloatLE(coefficients[tap], 7 + slot * 4);
+    }
+    return encodeFrame(payload);
+  });
+  const host = createHost(new DesktopController(), storage(), storage());
+  try {
+    await host.connect({ transport: "tcp", address: dsp.target.host, port: dsp.target.port });
+    const profile = await host.describe();
+    assert.ok(profile.reads.includes("fir-backup"));
+    assert.deepEqual(profile.readChannels["fir-backup"], ["InA", "InB", "Out8"]);
+    assert.ok(!profile.writes.includes("fir-backup"));
+    const start = dsp.requests.length;
+    await assert.rejects(host.request("fir-backup", { query: { channel: "Out1" } }), { httpStatus: 404 });
+    name = Buffer.from("Measured");
+    const query = { channel: "Out8" };
+    assert.deepEqual(await host.request("fir-backup", { query }),
+      { firmware: "FIR408 V0113P", channel: "Out8", name: "Measured", coefficients });
+    assert.deepEqual(dsp.requests.slice(start).filter(request => request[3] !== 0x40).map(request => request[3]),
+      [...Array(40).fill(0x56), 0x27, 0x27]);
+    empty = true;
+    await assert.rejects(host.request("fir-backup", { query }), { httpStatus: 409 });
+  } finally {
+    await host.disconnect();
+    await dsp.close();
+  }
+});
+
 test("Mini simulator keeps edits independent by firmware and verifies each requested revision", async () => {
   const states = new Map();
   const native = {

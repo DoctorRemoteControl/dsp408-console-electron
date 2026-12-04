@@ -93,6 +93,7 @@ function registerHandlers(): void {
     controller.getFirGenerators());
   handleController('dsp:fir-generator', (controller, index: number, values: FirGeneratorValues, revision: string) =>
     controller.setFirGenerator(index, values, revision));
+  handleController('dsp:fir-backup', (controller, index: number) => controller.readFirBackup(index));
   ipcMain.handle('dsp:fir-export', (event, identity: string, index: number, language: 'en' | 'de') => {
     const parent = requireAppWindow(event);
     const controller = devices.controller(identity);

@@ -72,6 +72,8 @@ const FIR_CROSSOVER_RECORD_SIZE = 8;
 const FIR_MODE_OFFSET = 586;
 const FIR_MODES = ['iir', 'fir'] as const;
 const FIR_GENERATOR_OFFSET = 596;
+const FIR_FILENAME_OFFSET = 1460;
+const FIR_FILENAME_SIZE = 8;
 export const FIR_GENERATOR_RECORD_SIZE = 8;
 const FIR_GENERATOR_TYPES = ['bypass', 'lowpass', 'highpass', 'bandpass'] as const;
 const FIR_EXTERNAL_TYPE = 4;
@@ -820,6 +822,17 @@ export function firGeneratorBlocks(index?: number): readonly number[] {
 
 export function readFirGeneratorRecord(index: number, blocks: ReadonlyMap<number, Uint8Array>): Buffer | null {
   return readConfigurationField(blocks, firGeneratorAddress(index), FIR_GENERATOR_RECORD_SIZE);
+}
+
+export function firFilenameLocation(index: number) {
+  checkInteger(index, CHANNEL_COUNT - 1, 'Channel');
+  const address = FIR_FILENAME_OFFSET + index * FIR_FILENAME_SIZE;
+  const start = Math.floor(address / BLOCK_SIZE);
+  const end = Math.floor((address + FIR_FILENAME_SIZE - 1) / BLOCK_SIZE);
+  return {
+    blocks: start === end ? [start] : [start, end],
+    record: (data: ReadonlyMap<number, Uint8Array>) => readConfigurationField(data, address, FIR_FILENAME_SIZE),
+  };
 }
 
 export function canWriteFirGenerator(index: number): boolean {

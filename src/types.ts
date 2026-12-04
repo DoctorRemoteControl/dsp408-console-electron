@@ -211,6 +211,12 @@ export interface FirGeneratorEditResult {
 }
 
 export type FirExportResult = { status: 'saved'; fileName: string } | { status: 'cancelled' };
+export interface FirBackup {
+  firmware: Firmware;
+  channel: string;
+  name: string;
+  coefficients: number[];
+}
 
 export type ChannelLinkOperation = 'create' | 'dissolve';
 
@@ -321,6 +327,7 @@ export interface DesktopDeviceApi {
   setFirMode(index: number, mode: FirMode, expectedMode: FirMode): Promise<FirModeEditResult>;
   getFirGenerators(): Promise<(FirGeneratorState | null)[]>;
   setFirGenerator(index: number, values: FirGeneratorValues, expectedRevision: string): Promise<FirGeneratorEditResult>;
+  readFirBackup(index: number): Promise<FirBackup | null>;
   exportFirCoefficients(index: number, language: 'en' | 'de'): Promise<FirExportResult>;
   setGain(channel: number, value: number, baseline?: number): Promise<Snapshot>;
   setMute(channel: number, value: boolean, baseline?: boolean): Promise<Snapshot>;

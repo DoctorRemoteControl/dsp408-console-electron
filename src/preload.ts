@@ -16,6 +16,7 @@ function forSelection(identity: string): DesktopDeviceApi {
     setFirMode: (index, mode, expectedMode) => invoke('dsp:fir-mode', index, mode, expectedMode),
     getFirGenerators: () => invoke('dsp:fir-generators'),
     setFirGenerator: (index, values, revision) => invoke('dsp:fir-generator', index, values, revision),
+    readFirBackup: (index) => invoke('dsp:fir-backup', index),
     exportFirCoefficients: (index, language) => invoke('dsp:fir-export', index, language),
     setGain: (channel, value, baseline) => invoke('dsp:gain', channel, value, baseline),
     setMute: (channel, value, baseline) => invoke('dsp:mute', channel, value, baseline),

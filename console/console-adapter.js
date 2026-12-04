@@ -261,6 +261,7 @@ function describeDevice(state) {
       if (tcp || usbProcessing) editable("fir-mode", processingTargets(enabled((c) => c.firMode != null)));
       if (tcp) {
         editable("fir-generator", ["Out1", "Out2", "Out8"]);
+        readable("fir-backup", ["InA", "InB", "Out8"]);
         readChannels["fir-export"] = ["InA", "InB", "Out8"];
         writes.add("fir-export");
       }
@@ -596,6 +597,12 @@ export function createHost(api = globalThis.dsp408, store = globalThis.localStor
       case "fir-mode-json": {
         const mode = ch(id)?.firMode;
         return { ...common, channel: id, mode, settings_version: revision(op + id, mode) };
+      }
+      case "fir-backup": {
+        if (index === undefined) throw failure("Specify a FIR channel.");
+        const backup = await api.readFirBackup(index);
+        if (!backup) throw failure("The DSP has no readable FIR coefficients for this channel.", 409);
+        return backup;
       }
       case "fir-json": {
         const rows = await api.getFirGenerators();

@@ -17,7 +17,7 @@ import {
   decodeLimiterRecord, decodeMatrixRow, decodeMeters, decodeName, decodePeqRecord, delayWrite, encodeCompressorRecord,
   encodeCrossoverTarget, encodeFirGeneratorTarget, expectedCompactPeqState, encodeFirMode, encodeGateRecord, encodeLimiterRecord, encodePeqTarget,
   encodePresetName, FIR_EXPORT_TAPS, FIR_GENERATOR_RECORD_SIZE, FIR408_V0115P, FIR_WINDOW_TAPS,
-  firGeneratorBlocks, firGeneratorWrite,
+  firFilenameLocation, firGeneratorBlocks, firGeneratorWrite,
   firModeLocation, firWindowRequest, gainAddress, gainWrite,
   gateBlocks, gateChannels, GATE_RECORD_SIZE,
   identifyFirmware, isAck, isCompactClassicFirmware, isFirWindowReply, isMeterOnlyFirmware, isMiniFirmware, isPresetNameAck, isReply, isUnlinkedChannel, limiterBlocks,
@@ -36,7 +36,7 @@ import { isUsbDevicePath, UsbTransport } from './usb-transport.js';
 import type {
   ActivePreset, ChannelLinkEditPlan, ChannelLinkGroup, ChannelLinkOperation, ChannelNameEditResult, ChannelState, CompressorEditResult, CompressorState,
   CompressorValues, ConnectionTarget, CrossoverEditResult, CrossoverPass, CrossoverState,
-  DspTransport, Firmware, FirGeneratorEditResult, FirGeneratorState, FirGeneratorValues, FirMode, FirModeEditResult,
+  DspTransport, Firmware, FirBackup, FirGeneratorEditResult, FirGeneratorState, FirGeneratorValues, FirMode, FirModeEditResult,
   GateEditResult, GateState, GateValues,
   LimiterEditResult, LimiterState, LimiterValues,
   MatrixEditResult, MatrixRow, MiniInputFlags,
@@ -346,6 +346,16 @@ export class DesktopController {
   }
 
   async readFirCoefficients(index: number): Promise<number[]> {
+    const backup = await this.readFir(index, false);
+    if (!backup) throw new Error('No readable FIR coefficients were reported for this channel.');
+    return backup.coefficients;
+  }
+
+  readFirBackup(index: number): Promise<FirBackup | null> {
+    return this.readFir(index, true);
+  }
+
+  private async readFir(index: number, includeName: boolean): Promise<FirBackup | null> {
     const session = this.lanSession();
     if (session.firmware !== 'FIR408 V0113P') throw new Error('FIR coefficient export is only available on FIR408 V0113P.');
     const firstTap = FIR_EXPORT_FIRST_TAPS.get(index);
@@ -368,13 +378,21 @@ export class DesktopController {
           return response;
         });
         const samples = decodeFirWindow(reply, firstSlot, tapCount, index === 0);
-        if (samples === 'empty' && coefficients.length === 0) {
-          throw new Error('No readable FIR coefficients were reported for this channel.');
-        }
+        if (samples === 'empty' && coefficients.length === 0) return null;
         if (!samples || samples === 'empty') throw new Error('The FIR coefficient readback is incomplete or invalid.');
         coefficients.push(...samples);
       }
-      return coefficients;
+      let name = '';
+      if (includeName) {
+        const location = firFilenameLocation(index);
+        const record = await this.readStoredConfiguration(session, 'FIR filename', async () => {
+          const bytes = location.record(await this.readConfigurationBlocks(session, location.blocks));
+          if (!bytes) throw new Error('Invalid DSP FIR filename readback.');
+          return bytes;
+        });
+        name = decodeName(record) ?? '';
+      }
+      return { firmware: session.firmware, channel: CHANNELS[index], name, coefficients };
     });
   }
 
@@ -1566,7 +1584,7 @@ export class DesktopController {
   private async readStoredConfiguration<T>(
     session: ReadySession,
     parameter: 'PEQ' | 'channel gain' | 'channel links' | 'routing matrix' | 'preset directory' | 'output limiters' | 'input gates' | 'compressors'
-      | 'channel name' | 'FIR/IIR mode' | 'FIR generator settings' | 'FIR coefficients' | 'test tone' | 'Mini settings',
+      | 'channel name' | 'FIR/IIR mode' | 'FIR generator settings' | 'FIR coefficients' | 'FIR filename' | 'test tone' | 'Mini settings',
     read: () => Promise<T>,
   ): Promise<T> {
     try {

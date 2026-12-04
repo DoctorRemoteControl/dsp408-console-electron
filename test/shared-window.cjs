@@ -120,12 +120,19 @@ async function exercise() {
     assert.equal(await page.locator("button[data-channel-tab][aria-current=page]").getAttribute("data-channel-tab"), "Out8");
     await page.locator(".eq-point").first().waitFor();
     assert.equal(await page.locator(".eq-point").count(), 9);
+    exporting = true;
+    await page.locator("#nav-inputs").click();
+    await page.locator("#nav-channel").click();
+    await page.getByRole("button", { name: "View FIR curve" }).click();
+    const firCurve = page.getByRole("dialog", { name: "FIR curve · InA" });
+    await firCurve.getByText("No FIR filename stored").waitFor();
+    await firCurve.locator("path[data-curve][d]").waitFor({ state: "attached" });
+    await firCurve.getByRole("button", { name: "Close" }).click();
     await page.locator("#nav-diagnostics").click();
     const filename = join(profile, "fir-export.txt");
     await app.evaluate(({ dialog }, filePath) => {
       dialog.showSaveDialog = async () => ({ filePath, canceled: false });
     }, filename);
-    exporting = true;
     await page.getByRole("button", { name: "Save FIR file for InA" }).click();
     await page.getByText("File saved", { exact: true }).waitFor();
     const saved = (await readFile(filename, "utf8")).trim().split(/\r?\n/).map(Number);
